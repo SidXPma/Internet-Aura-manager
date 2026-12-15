@@ -1,0 +1,44 @@
+[package]
+name = "aura"
+authors = ["Sidhant"]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Windows download manager with resumable transfers, browser integration and public video downloads"
+repository = "https://github.com/SidXPma/Internet-Aura-manager"
+readme = "README.md"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+anyhow = "1"
+dirs = "6"
+futures-util = "0.3"
+percent-encoding = "2"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "stream", "system-proxy"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tao = "0.34"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "io-util", "process"] }
+windows-sys = {version = "0.61", features = ["Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_Security"]}
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+winreg = "0.55"
+wry = "0.53"
+scraper = { version = "0.24", default-features = false }
+ego-tree = "0.10"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+m3u8-rs = "6"
+httpdate = "1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+strip = true
+
+[profile.dev]
+debug = 0

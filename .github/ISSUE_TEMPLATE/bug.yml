@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a repeatable issue with Internet Aura Manager
+title: "[Bug] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: App version, Windows version and browser
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Use a public test file if possible. Leave out private links, tokens, cookies, account information and local folder names.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Include any error message with personal information removed.
+    validations:
+      required: true

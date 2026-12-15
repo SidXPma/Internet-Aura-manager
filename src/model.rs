@@ -1,0 +1,435 @@
+use anyhow::{Context, Result, ensure};
+use percent_encoding::percent_decode_str;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+pub type Shared = Arc<Mutex<Job>>;
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Settings {
+    pub folder: PathBuf,
+    pub parallel: usize,
+    pub connections: usize,
+    pub limit: u32, // KiB/s shared by the entire queue, zero means unlimited
+    pub dark: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            folder: dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_default(),
+            parallel: 3,
+            connections: 8,
+            limit: 0,
+            dark: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=8).contains(&self.parallel)
+                && (1..=16).contains(&self.connections)
+                && self.limit <= 1_000_000,
+            "Invalid transfer limits"
+        );
+        check_dir(&self.folder)
+    }
+}
+
+pub fn check_dir(dir: &Path) -> Result<()> {
+    ensure!(
+        dir.is_absolute() && dir.is_dir(),
+        "Choose an existing download folder"
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Queued,
+    Downloading,
+    Paused,
+    Failed,
+    Complete,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Segment {
+    pub start: u64,
+    pub next: u64,
+    pub end: u64, // exclusive
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    File,
+    Youtube,
+    Video,
+    Hls,
+    Page,
+    Site,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Job {
+    #[serde(default)]
+    pub kind: Kind,
+    #[serde(default)]
+    pub quality: u16,
+    #[serde(default)]
+    pub units: usize,
+    #[serde(default)]
+    pub summary: String,
+    pub id: String,
+    pub url: String,
+    pub folder: PathBuf,
+    pub name: String,
+    pub custom_name: bool,
+    pub expected: String,
+    pub created: u64,
+    pub scheduled: u64,
+    pub finished: u64,
+    pub status: Status,
+    pub error: String,
+    pub total: Option<u64>,
+    pub validator: Option<String>,
+    pub parts: Vec<Segment>,
+    pub done: u64,
+    #[serde(skip)]
+    pub speed: u64,
+    #[serde(skip)]
+    pub phase: String,
+    #[serde(skip)]
+    pub active: usize,
+}
+
+#[derive(Deserialize)]
+pub struct Add {
+    #[serde(default)]
+    pub quality: u16,
+    #[serde(default)]
+    pub kind: Option<Kind>,
+    pub urls: Vec<String>,
+    pub folder: PathBuf,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub scheduled: u64,
+}
+
+pub fn parse_url(input: &str) -> Result<Url> {
+    let url = Url::parse(input.trim()).context("Enter an HTTP, HTTPS or anonymous FTP link")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https" | "ftp")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "Use HTTP, HTTPS or anonymous FTP without embedded credentials"
+    );
+    Ok(url)
+}
+
+pub fn safe_name(input: &str) -> String {
+    normalize_name(input, 112)
+}
+
+fn normalize_name(input: &str, limit: usize) -> String {
+    // Keep server-supplied filenames inside the selected directory on Windows.
+    let safe: String = input
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || r#"<>:"|?*"#.contains(c)
+                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(limit)
+        .collect();
+    let name = safe.trim_matches([' ', '.']);
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let device = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        base.strip_prefix(p)
+            .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
+    });
+    if name.is_empty() {
+        "download".into()
+    } else if device {
+        format!("_{name}")
+    } else {
+        name.into()
+    }
+}
+
+pub fn decoded_name(s: &str) -> String {
+    safe_name(&percent_decode_str(s).decode_utf8_lossy())
+}
+
+impl Add {
+    pub fn jobs(&self) -> Result<Vec<Job>> {
+        check_dir(&self.folder)?;
+        ensure!(
+            (1..=500).contains(&self.urls.len()),
+            "Add between 1 and 500 links"
+        );
+        ensure!(
+            self.urls.len() == 1 || (self.name.is_empty() && self.expected.is_empty()),
+            "A filename and checksum can only be set for one file"
+        );
+        ensure!(
+            self.expected.is_empty()
+                || (self.expected.len() == 64
+                    && self.expected.bytes().all(|c| c.is_ascii_hexdigit())),
+            "Enter a 64-digit SHA-256 value"
+        );
+        let custom = !self.name.is_empty();
+        ensure!(self.quality <= 32768, "Invalid video quality");
+        ensure!(
+            !custom || safe_name(&self.name) == self.name,
+            "Choose a valid filename without paths or reserved characters"
+        );
+        self.urls
+            .iter()
+            .map(|input| {
+                let mut url = parse_url(input)?;
+                url.set_fragment(None);
+                let mut kind = self.kind.unwrap_or_else(|| {
+                    if url.scheme() != "ftp" && url.path().to_ascii_lowercase().ends_with(".m3u8") {
+                        Kind::Hls
+                    } else {
+                        Kind::File
+                    }
+                });
+                if matches!(kind, Kind::File | Kind::Youtube | Kind::Video) {
+                    if let Some(video) = crate::youtube::canonical(&url)? {
+                        url = video;
+                        kind = Kind::Youtube;
+                    } else {
+                        ensure!(kind != Kind::Youtube, "Paste a YouTube video link");
+                    }
+                }
+                ensure!(
+                    kind == Kind::File || url.scheme() != "ftp",
+                    "Offline pages and HLS require HTTP or HTTPS"
+                );
+                let name = if kind == Kind::Youtube && !custom {
+                    format!(
+                        "YouTube-{}.mp4",
+                        url.query().unwrap().trim_start_matches("v=")
+                    )
+                } else if kind == Kind::Video && !custom {
+                    "Video.mp4".to_owned()
+                } else if custom {
+                    self.name.clone()
+                } else if matches!(kind, Kind::Site | Kind::Page) {
+                    let suffix = if kind == Kind::Page { "page" } else { "site" };
+                    format!(
+                        "{}-{suffix}.zip",
+                        safe_name(url.host_str().unwrap_or("offline"))
+                            .chars()
+                            .take(90)
+                            .collect::<String>()
+                    )
+                } else {
+                    decoded_name(
+                        url.path_segments()
+                            .and_then(|mut p| p.next_back())
+                            .unwrap_or(""),
+                    )
+                };
+                if matches!(kind, Kind::Youtube | Kind::Video) {
+                    ensure!(
+                        name.to_ascii_lowercase().ends_with(".mp4"),
+                        "Choose a .mp4 filename for a video"
+                    );
+                }
+                if matches!(kind, Kind::Site | Kind::Page) {
+                    ensure!(
+                        name.to_ascii_lowercase().ends_with(".zip"),
+                        "Choose a .zip filename for offline reading"
+                    );
+                }
+                Ok(Job {
+                    kind,
+                    quality: if matches!(kind, Kind::Youtube | Kind::Video) {
+                        self.quality
+                    } else {
+                        0
+                    },
+                    units: 0,
+                    summary: String::new(),
+                    id: Uuid::new_v4().to_string(),
+                    url: url.to_string(),
+                    folder: self.folder.clone(),
+                    name,
+                    custom_name: custom,
+                    expected: self.expected.to_ascii_lowercase(),
+                    created: now(),
+                    scheduled: self.scheduled,
+                    finished: 0,
+                    status: Status::Queued,
+                    error: String::new(),
+                    total: None,
+                    validator: None,
+                    parts: vec![],
+                    done: 0,
+                    speed: 0,
+                    phase: String::new(),
+                    active: 0,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Job {
+    pub fn partial(&self) -> PathBuf {
+        self.folder.join(format!(".aura-{}.part", self.id))
+    }
+
+    pub fn resumable(&self, total: u64, tag: &str) -> bool {
+        if self.total != Some(total)
+            || self.validator.as_deref() != Some(tag)
+            || self
+                .partial()
+                .symlink_metadata()
+                .map_or(true, |m| !m.is_file() || m.len() != total)
+        {
+            return false;
+        }
+        let mut parts = self.parts.clone();
+        parts.sort_by_key(|s| s.start);
+        let (mut pos, mut count) = (0, 0);
+        for s in parts {
+            if pos != s.start || s.start > s.next || s.next > s.end || s.end > total {
+                return false;
+            }
+            count += s.next - s.start;
+            pos = s.end;
+        }
+        pos == total && count == self.done
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct State {
+    pub settings: Settings,
+    pub jobs: Vec<Job>,
+}
+
+impl State {
+    pub fn load(root: &Path) -> Result<Self> {
+        let path = root.join("queue.json");
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let mut state: Self =
+            serde_json::from_reader(fs::File::open(&path)?).with_context(|| {
+                format!(
+                    "Could not read {}. Your saved queue is unchanged.",
+                    path.display()
+                )
+            })?;
+        for j in &mut state.jobs {
+            // A completed name may include a collision suffix added at publication.
+            ensure!(
+                Uuid::parse_str(&j.id).is_ok()
+                    && normalize_name(&j.name, 124) == j.name
+                    && j.folder.is_absolute(),
+                "Invalid path in saved queue"
+            );
+            parse_url(&j.url)?;
+            if j.status == Status::Downloading {
+                j.status = Status::Queued;
+            }
+        }
+        Ok(state)
+    }
+
+    pub fn save(&self, root: &Path) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        tmp.write_all(&serde_json::to_vec(self)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(root.join("queue.json"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paths() {
+        assert_eq!(decoded_name("..%2F..%5Ccon.txt"), "_con.txt");
+        assert_eq!(safe_name("..  "), "download");
+        assert_eq!(safe_name("a.txt:ads"), "a.txt_ads");
+        assert_eq!(safe_name("LPT3.zip"), "_LPT3.zip");
+        assert!(parse_url("file:///C:/foobar").is_err());
+        assert!(parse_url("https://user:pass@example.org").is_err());
+    }
+    #[test]
+    fn restores_interrupted_jobs_and_keeps_manual_pauses() {
+        let folder = tempfile::tempdir().unwrap();
+        let batch = Add {
+            kind: None,
+            quality: 0,
+            urls: vec![
+                "https://example.org/one".into(),
+                "https://example.org/two".into(),
+            ],
+            folder: folder.path().into(),
+            name: String::new(),
+            scheduled: 0,
+            expected: String::new(),
+        };
+        let mut jobs = batch.jobs().unwrap();
+        jobs[0].status = Status::Downloading;
+        jobs[1].status = Status::Paused;
+        let state = State {
+            jobs,
+            ..Default::default()
+        };
+        state.save(folder.path()).unwrap();
+        let restored = State::load(folder.path()).unwrap();
+        assert_eq!(restored.jobs[0].status, Status::Queued);
+        assert_eq!(restored.jobs[1].status, Status::Paused);
+    }
+}

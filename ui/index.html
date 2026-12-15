@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en" data-theme="__THEME__">
+<head>
+<meta charset="utf-8">
+<meta name="author" content="Sidhant">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Internet Aura Manager</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<!--ICONS-->
+<aside>
+  <div class="brand"><!--LOGO--><div>Internet Aura<span>Manager</span></div></div>
+  <nav aria-label="Downloads">
+    <h2>Library</h2><div id="library"></div>
+    <h2>File types</h2><div id="types"></div>
+  </nav>
+  <div class="side-foot">
+    <button data-cmd="browser"><i data-icon="puzzle"></i>Browser extension<span id="connected"></span></button>
+    <button data-cmd="prefs"><i data-icon="settings"></i>Settings</button>
+    <div class="signature"><span>By Sidhant</span><span>v__VERSION__</span></div>
+  </div>
+</aside>
+<main>
+  <header>
+    <label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="Search downloads" placeholder="Search downloads"><kbd>Ctrl F</kbd></label>
+    <div class="space"></div>
+    <button class="square" data-cmd="theme" id="theme" aria-label="Switch theme"></button>
+    <button class="primary" data-cmd="add" title="Add download (Ctrl+N)"><i data-icon="plus"></i>Add download</button>
+  </header>
+  <section class="bar">
+    <h1 id="heading">All downloads</h1><span id="count">0</span>
+    <div class="space"></div>
+    <button id="bulk" class="plain" data-cmd="bulk"></button>
+    <button class="plain" data-cmd="sort" id="sort" title="Sort downloads"><i data-icon="arrow-up-down"></i><span id="order">Newest first</span><i data-icon="chevron-down"></i></button>
+    <button class="square" data-cmd="more" id="more" aria-label="More actions" title="More actions"><i data-icon="ellipsis"></i></button>
+  </section>
+  <div id="warning" role="alert" hidden></div>
+  <section class="empty" id="empty">
+    <div id="art"><!--ART--></div>
+    <h3 id="empty-title">No downloads yet</h3>
+    <p id="hint">Drop a link here or press <kbd>Ctrl</kbd> <kbd>V</kbd> to paste one.</p>
+    <button class="secondary" data-cmd="add" id="empty-action"><i data-icon="link-horizontal"></i>Add a link</button>
+  </section>
+  <section id="list" hidden>
+    <div class="row labels"><span>File name</span><span>Progress</span><span>Speed</span><span>Time left</span><span></span></div>
+    <div id="rows"></div>
+  </section>
+  <footer>
+    <span id="activity"></span>
+    <span id="speed"></span>
+    <svg viewBox="0 0 92 24" width="92" height="24" id="spark" aria-label="Recent transfer speed"></svg>
+    <div class="space"></div>
+    <button class="plain" data-cmd="prefs" title="Bandwidth limit" id="limit"></button>
+    <button class="plain" data-cmd="reveal" id="destination"></button>
+  </footer>
+</main>
+<div id="menu" hidden></div>
+<div id="drop" hidden><i data-icon="arrow-down-to-line"></i>Drop links to add downloads</div>
+<dialog id="dialog"><form id="form" method="dialog"></form></dialog>
+<div id="toast" role="status" hidden></div>
+<script>/*APP*/</script>
+</body>
+</html>

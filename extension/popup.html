@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="author" content="Sidhant" />
+    <title>Internet Aura Manager</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icon.png" width="36" height="36" alt="" />
+      <div><strong>Internet Aura Manager</strong><small id="bridge">Checking connection…</small></div>
+    </header>
+    <label class="toggle"
+      ><span>Show video download button</span><input type="checkbox" id="showVideo" checked
+    /></label>
+    <div id="youtube" hidden>
+      <select id="quality" aria-label="YouTube video quality">
+        <option value="0">Best</option>
+      </select>
+      <button id="saveVideo">Download video</button>
+      <button id="formats">Check quality</button>
+    </div>
+    <label class="toggle" style="margin-top: 12px"
+      ><span>Automatic handoff</span><input type="checkbox" id="auto"
+    /></label>
+    <p>Pass new direct downloads to the Windows app. Leave off for sites that require a sign-in.</p>
+    <label for="links">Download links</label>
+    <textarea id="links" rows="3" placeholder="Paste a link, or right-click a file on a page"></textarea>
+    <button id="queue">Send to manager</button>
+    <div class="tools">
+      <button id="media" title="Find video, audio and HLS recordings on this page">Find media</button>
+      <button id="scan" title="Choose links on this page">Page links</button>
+      <button id="offline" title="Save a readable copy in a ZIP archive">Offline ZIP</button>
+    </div>
+    <section id="archive" hidden>
+      <p>Save the current page and its images in a reading layout. Extract the ZIP and open index.html.</p>
+      <label class="toggle"
+        ><span>Include up to 20 same-site pages</span><input type="checkbox" id="site"
+      /></label>
+      <button id="save">Save offline</button>
+    </section>
+    <section hidden id="picker">
+      <input id="search" type="search" placeholder="Filter by name or type" />
+      <label class="toggle"
+        ><span id="total"></span><input type="checkbox" id="select" aria-label="Select all visible links"
+      /></label>
+      <div id="results"></div>
+    </section>
+    <div role="status" id="status" hidden></div>
+    <footer>By Sidhant</footer>
+    <script src="popup.js"></script>
+  </body>
+</html>

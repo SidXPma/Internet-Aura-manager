@@ -1,0 +1,34 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Push-Location (Split-Path -Parent $PSScriptRoot)
+try {
+    $manifest = Get-Content extension/manifest.json -Encoding utf8 -Raw | ConvertFrom-Json
+    $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -or $metadata.packages[0].version -ne $manifest.version) { throw 'Package versions differ.' }
+    $expected = @('Internet-Aura-Manager-win64.zip','Internet-Aura-Manager-source.zip','Aura-Chromium.zip','Aura-Firefox.zip')
+    $sums = Get-Content dist/SHA256SUMS.txt
+    if ($sums.Count -ne $expected.Count) { throw 'Wrong number of checksums.' }
+    foreach ($name in $expected) {
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path dist $name)).Hash.ToLowerInvariant()
+        if ($sums -cnotcontains "$digest  $name") { throw "Checksum mismatch for $name" }
+    }
+    $archives = @{
+        'Internet-Aura-Manager-win64' = @('Internet Aura Manager.exe','README.md','Install-VideoTools.ps1','Aura-Chromium.zip','Aura-Firefox.zip')
+        'Internet-Aura-Manager-source' = @('Cargo.toml','Cargo.lock','src/main.rs','tests/packages.ps1','build.ps1','.github/workflows/windows.yml','.github/workflows/release.yml')
+        'Aura-Chromium' = @('manifest.json','background.js','popup.html','popup.js','popup.css','icon.png','video.js')
+        'Aura-Firefox' = @('manifest.json','background.js','popup.html','popup.js','popup.css','icon.png','video.js')
+    }
+    foreach ($entry in $archives.GetEnumerator()) {
+        $file = (Resolve-Path -LiteralPath ("dist/" + $entry.Key + '.zip')).Path
+        $zip = [IO.Compression.ZipFile]::OpenRead($file)
+        try {
+            $files = @($zip.Entries | ForEach-Object { $_.FullName.Replace('\','/') })
+            foreach ($required in $entry.Value) {
+                if ($files -cnotcontains $required) { throw "Missing $required from $file" }
+            }
+            if ($files -match '(^|/)(\.git|\.lab|target|node_modules|\.env|queue\.json)(/|$)') { throw "Unexpected local files in $file" }
+            if ($entry.Key -eq 'Internet-Aura-Manager-source' -and ($files -match '\.exe$')) { throw 'Executable in source archive.' }
+            Write-Host "Verified $($entry.Key) with $($files.Count) entries"
+        } finally { $zip.Dispose() }
+    }
+} finally { Pop-Location }

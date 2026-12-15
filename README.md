@@ -1,0 +1,133 @@
+<div align="center">
+  <img src="extension/icon.png" width="88" height="88" alt="Internet Aura Manager logo">
+  <h1>Internet Aura Manager</h1>
+  <p><strong>A Windows download manager built in Rust.</strong><br>Resume large files, save public videos and queue downloads from your browser.</p>
+  <p>
+    <a href="https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-win64.zip"><strong>Download for Windows x64</strong></a>
+    &nbsp; · &nbsp; <a href="#connect-a-browser">Connect your browser</a>
+    &nbsp; · &nbsp; <a href="https://github.com/SidXPma/Internet-Aura-manager/releases">All releases</a>
+  </p>
+  <p>
+    <a href="https://github.com/SidXPma/Internet-Aura-manager/actions/workflows/windows.yml"><img src="https://github.com/SidXPma/Internet-Aura-manager/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows build"></a>
+    <a href="https://github.com/SidXPma/Internet-Aura-manager/releases"><img src="https://img.shields.io/github/v/release/SidXPma/Internet-Aura-manager?color=6355dd&label=Windows" alt="Latest Windows release"></a>
+  </p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+    <img src="docs/light.png" alt="Light theme with two active downloads, file filters and transfer speeds">
+  </picture>
+  <p><sub>By Sidhant · Sample queue · <a href="docs/dark.png">Dark theme</a> · <a href="docs/light.png">Light theme</a></sub></p>
+</div>
+
+
+| What you need | What Aura does |
+| --- | --- |
+| Resume a large file | Uses up to 16 connections and resumes when the server supports it. Verify the result with a SHA-256 checksum. |
+| Save a public video | Shows the available resolutions and frame rates over the player. Combines separate video and audio tracks into an MP4. |
+| Queue a batch | Paste multiple links, set a bandwidth limit or schedule a start time. |
+| Read offline | Save a page or up to 20 linked pages and their images as a ZIP. |
+
+**How much do extra connections help?** In a [controlled test](docs/Speed.md), a 16 MiB file took 4.03 seconds with one connection and 0.32 seconds with sixteen when each connection had its own speed limit. With one shared limit, both took about two seconds. [See all 19 transfers](docs/speed-results.json).
+
+## Start here
+
+Get the [Windows ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-win64.zip) and [SHA256SUMS.txt](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/SHA256SUMS.txt) from the same [release](https://github.com/SidXPma/Internet-Aura-manager/releases), or [build from source](#build-from-the-source-folder). The Windows ZIP contains the app, browser packages and optional video tools installer. This build is unsigned.
+
+<details>
+<summary>Verify the download in PowerShell</summary>
+
+Run this from the folder containing both files.
+
+```powershell
+$file = 'Internet-Aura-Manager-win64.zip'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+if ((Get-Content SHA256SUMS.txt) -notcontains "$hash  $file") { throw 'Checksum mismatch' }
+```
+
+</details>
+
+1. Extract the Windows ZIP if you are using the archive. Put **Internet Aura Manager.exe** somewhere you plan to keep it and double-click it. Microsoft Edge WebView2 Runtime is required.
+2. Use **Add download**, press **Ctrl+V** anywhere outside a text field, or drop a link on the window. Paste several links on separate lines to create a batch. Duplicate URLs in a single paste are combined.
+3. Choose a folder. Expand **Schedule & verification** for a local start time or an optional SHA-256 checksum. Keep the manager open or minimized for timed downloads. Overdue jobs run the next time it opens.
+4. Select a row for progress, live segment activity, retry details and source. A folder button reveals the saved file in Explorer. Removing a paused job discards its partial file. Clearing completed history keeps the files.
+5. Open **Settings** for simultaneous files, connections per file, bandwidth and theme. The sun or moon button switches themes instantly. Press **Ctrl+F** to search or **Ctrl+N** to add links.
+
+## Video downloads
+
+1. For public video pages, install [Node.js LTS](https://nodejs.org/) in the default Windows location. Run `./Install-VideoTools.ps1` in PowerShell from the extracted folder. It downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg with FFprobe](https://www.gyan.dev/ffmpeg/builds/), checks each download against its publisher's SHA-256 and installs the tools under `%LOCALAPPDATA%\Internet Aura Manager\Tools`. Run the script again to update them. These tools are distributed separately under their own licenses.
+2. Paste a YouTube watch link, Short or youtu.be URL. For another supported public site choose **Video page · MP4**. Select **Check quality** to load the available resolutions and frame rates for a single URL. **Best available** has no fixed resolution cap. Lower settings express a preference if the site changes its streams.
+3. With the extension loaded, refresh the video page. Click **Download this video** over the player or use **Download video** in the toolbar. The on-page menu loads the available resolutions for the current video. The toolbar also offers **Check quality**. A direct media file uses its source format.
+4. Aura checks for video and audio tracks before a video-page job is marked complete. Some high-resolution files require a player that supports AV1, VP9 or other codecs. Allow temporary space for the separate tracks and final file. Paused video-page jobs restart on resume. For these jobs the bandwidth setting is applied per video at the start of the transfer.
+
+<p align="center">
+  <img src="docs/quality-menu.png" width="248" alt="YouTube resolution picker from 144p to 1080p">
+  &nbsp;&nbsp;
+  <img src="docs/extension.png" width="320" alt="Connected browser popup with download controls">
+</p>
+
+Use the feature for media you have permission to download. Availability depends on the site, region and video. Live, private, sign-in-only and DRM-protected content are unsupported. An old YouTube download saved as a web page can be retried with **Download again**.
+
+## Connect a browser
+
+In the desktop app, click **Browser extension → Enable browser bridge** once. It exports both extension folders under `%LOCALAPPDATA%\Internet Aura Manager\Browser` and registers the current executable for Windows native messaging under your user account. Use the app's folder buttons to locate the files. If you move the executable, enable the bridge again from the new copy. After an update, refresh the files in the app and reload the extension in your browser.
+
+| Browser | Installation |
+| --- | --- |
+| Google Chrome | Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the **Chromium** folder containing manifest.json. |
+| Microsoft Edge | Open `edge://extensions`, enable **Developer mode** and load the same **Chromium** folder. |
+| Brave and other compatible Chromium browsers | Open the browser’s extension manager and load the **Chromium** folder. The browser must support unpacked Manifest V3 extensions and a compatible Windows native messaging host. |
+| Firefox 140+ | Open `about:debugging#/runtime/this-firefox`, select **Load Temporary Add-on**, then choose **Firefox/manifest.json**. Repeat after restarting Firefox. Permanent installation on a regular Firefox release requires [Mozilla signing](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/). The included Firefox ZIP is unsigned. |
+
+Pin the extension and look for **Connected**. Right-click a link, image or media element to send it. **Page links** lists up to 500 URLs from the current tab. **Find media** checks visible media sources, page metadata and media URLs in the current page's resource timing entries. If a player loads its playlist on demand, start playback first. Pick the links you want and click **Send to manager**. The media and links scans run on request. To display **Download this video**, the extension also watches for visible players in HTTP and HTTPS pages and frames. The toolbar toggle hides that button. The quality lookup contacts the video site only after a click. Reload existing tabs after installing or refreshing the extension. Browser settings pages and inaccessible frames are outside its reach.
+
+**Automatic handoff** is optional and off by default. The browser pauses an eligible download until the Windows app saves the queue entry. The extension requests a browser resume if handoff fails. Once accepted, a later transfer error appears in the app. Use the browser directly for downloads that depend on sign-in, form submissions, expiring session state, or protected streaming players. The extension does not transfer cookies or credentials. It skips private-window downloads for automatic handoff.
+
+To disconnect, use **Disable bridge** and remove the add-on from each browser. Disable the bridge before deleting the executable.
+
+## Additional download types
+
+In **Add download**, choose a format in **Save as**.
+
+- **Auto** downloads files directly. HTTP and HTTPS paths ending in `.m3u8` are treated as HLS recordings. Choose **Original file** to keep the playlist itself, or **HLS recording** when the playlist URL lacks the extension.
+- **HLS recording** saves finished, unencrypted, same-origin playlists. A master playlist selects the highest-bandwidth combined rendition. Up to four parts download together and are written in order. Unchanged playlists resume at the last complete part. MPEG-TS stays in a .ts file, fragmented MP4 becomes .mp4, and supported packed audio stays .aac or .mp3. Use automatic naming to match the output. Each segment is limited to 32 MiB. Live streams, encryption, separate audio/video tracks, discontinuities, cross-origin segments and conversions that require remuxing are unsupported.
+- **Offline page** and **Offline site** produce a ZIP. Extract it and open **index.html**. A site copy follows up to two levels of same-origin links, up to 20 pages. It rewrites saved links and includes up to 150 PNG, JPEG, WebP and GIF images, subject to a 100 MiB input budget. The reading layout omits scripts, interactive controls and original styling. Some links still point online. Pages requiring JavaScript, authentication or a redirect to another origin may be incomplete. Use the final public page address. Offline jobs restart on resume. The browser popup also offers **Offline ZIP**.
+- For public **FTP**, paste an `ftp://` file link into the desktop app. It uses anonymous, unencrypted passive FTP, one data stream, and resumes when the server supports size, modification time and restart offsets. Prefer HTTPS when available. FTP passwords, private accounts, FTPS, SFTP and directory listings are unsupported.
+
+## Transfer behavior and storage
+
+- The default queue runs three files at once with up to eight connections each. The maximum is eight files and sixteen connections per file. Extra connections only help if the server and network allow them.
+- The app probes for byte ranges. With a valid size and a strong ETag or Last-Modified value it reuses saved offsets and splits the largest remaining range as workers become free. Unsupported or inconsistent range responses fall back to one stream. Files without a usable validator restart from the beginning on resume.
+- Closing the app stops transfers. Active downloads return to the queue on launch. Manually paused downloads stay paused. Selected network errors are retried up to three times. For HTTP 429 and 503 responses on a file transfer, the manager reduces concurrency for that job and observes Retry-After. Waits above one hour require rescheduling.
+- A temporary `.aura-<id>.part` file lives in the chosen folder. A completed download is published after length and optional checksum checks. Existing files are preserved by adding a numbered suffix. The app does not run downloaded files.
+- Settings and queue history are saved locally in `%LOCALAPPDATA%\Internet Aura Manager\queue.json`. Entries include full URLs, which may contain private query parameters. Clear completed history or remove individual jobs to remove them from the queue.
+- The browser packages target compatible Windows desktop browsers. There is no Safari or mobile package. Protected streaming and sign-in-dependent downloads should be handled in the browser.
+
+## Build from the source folder
+
+Use Windows x64, a current Rust MSVC toolchain (tested with 1.89), Visual Studio C++ build tools, Windows SDK and WebView2. Run `./build.ps1` in PowerShell to create the portable app, exported extension folders, browser ZIPs and Windows ZIP in `dist`. Building does not register anything with your browser.
+
+```powershell
+./build.ps1
+./tests/packages.ps1
+cargo test --release --locked
+cargo clippy --release --locked --all-targets -- -D warnings
+node --test tests/extension.cjs
+npm.cmd install --prefix .lab --ignore-scripts --no-audit --no-fund playwright-core@1.66.0
+$env:NODE_PATH = (Resolve-Path .lab/node_modules).Path
+$env:AURA_EXE = (Resolve-Path 'dist/Internet Aura Manager.exe').Path
+node tests/desktop.cjs
+node tests/speed.cjs
+```
+
+The desktop tests use local fixtures, separate app data directories under `.lab`, and a temporary WebView2 debugging port. They create test files and screenshots in that directory. The extension unit tests use mock browser events. To run the media, FTP and offline tests, use `node tests/protocols.cjs` with Python 3, FFmpeg and FFprobe available on PATH. The FFMPEG and FFPROBE environment variables can also point to those test tools.
+
+With the Chrome bridge registered to a copy installed under `%LOCALAPPDATA%\Programs\Internet Aura Manager`, run `node tests/chrome-video.cjs` for the optional live Chrome test. It uses a temporary profile and downloads a public test video. See [test results](docs/Testing.md) and [release notes](CHANGELOG.md).
+
+## Feedback
+
+[Report a bug](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=bug.yml) · [Request a feature](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=feature.yml) · [Contributing](CONTRIBUTING.md)
+
+Include a public example and your Windows and browser versions. Keep personal paths, private links and queue files out of public issues.
+
+## Credits
+
+Designed and developed by **Sidhant**. The [logo notes](docs/Logo.md) cover the app artwork. The original interface uses [Lucide](https://lucide.dev/) icons. See [LICENSE-lucide.txt](ui/LICENSE-lucide.txt) for attribution. The source repository includes the reference investigation in docs/REA.md.

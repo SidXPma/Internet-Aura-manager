@@ -1,0 +1,227 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --ink: #191c32;
+  --sub: #60667d;
+  --field: #f6f7fb;
+  --line: #dedfeb;
+  --ok: #0a825f;
+  --bad: #c23b53;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151620;
+    --ink: #f7f7ff;
+    --sub: #b5bad0;
+    --field: #232536;
+    --line: #383c50;
+    --ok: #62dab6;
+    --bad: #ff899c;
+  }
+}
+body {
+  margin: 0;
+  padding: 17px;
+  width: 368px;
+  max-height: 570px;
+  overflow-y: auto;
+  font:
+    13px "Segoe UI",
+    sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+header,
+.toggle,
+#results label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+strong {
+  font-size: 15px;
+}
+small {
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+  color: var(--sub);
+}
+.toggle {
+  justify-content: space-between;
+}
+p {
+  font-size: 12px;
+  color: var(--sub);
+  margin: 5px 0 16px;
+  line-height: 1.5;
+}
+button,
+textarea,
+input {
+  font: inherit;
+  color: inherit;
+  accent-color: #6857ed;
+}
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+  flex: none;
+}
+button,
+textarea,
+input[type="search"] {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--field);
+  padding: 9px 10px;
+  border-radius: 8px;
+  resize: none;
+  margin-top: 8px;
+}
+button,
+label {
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover {
+  filter: brightness(0.94);
+}
+#youtube:not([hidden]) {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  margin-top: 9px;
+}
+#quality {
+  font: inherit;
+  border-radius: 8px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  color: inherit;
+  background: var(--field);
+}
+#saveVideo {
+  margin-top: 0;
+}
+#queue,
+#saveVideo {
+  background: #6250e8;
+  color: white;
+  border: 0;
+}
+.tools {
+  display: flex;
+  gap: 6px;
+}
+.tools button {
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 9px 4px;
+}
+.tools .selected {
+  background: #6857ed18;
+  border-color: #897af0;
+  color: light-dark(#5646c6, #c8beff);
+}
+#archive {
+  padding-top: 10px;
+}
+#save {
+  color: var(--ok);
+}
+#results b {
+  color: light-dark(#5947db, #afa4ff);
+  font-size: 10px;
+  min-width: 40px;
+}
+#picker {
+  margin-top: 10px;
+}
+#results {
+  max-height: 134px;
+  overflow-y: auto;
+}
+#picker label {
+  padding: 5px 0;
+}
+#results span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 400;
+}
+#status {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 9px;
+}
+.good {
+  color: var(--ok);
+}
+.bad {
+  color: var(--bad);
+}
+#youtube {
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--field);
+}
+#youtube button {
+  padding: 9px 5px;
+  font-size: 12px;
+  width: auto;
+  flex: 1;
+  margin-top: 0;
+}
+#quality {
+  max-width: 80px;
+}
+footer {
+  font-size: 11px;
+  color: var(--sub);
+  text-align: center;
+  margin-top: 12px;
+}
+header img {
+  border-radius: 11px;
+}
+#queue,
+#saveVideo {
+  background: linear-gradient(125deg, #5743db, #7255f1);
+}
+.toggle input[type="checkbox"] {
+  appearance: none;
+  width: 31px;
+  height: 18px;
+  border-radius: 12px;
+  background: #9096ac66;
+  display: grid;
+  align-items: center;
+  padding: 2px;
+}
+.toggle input[type="checkbox"]:checked {
+  background: #6552ec;
+}
+.toggle input[type="checkbox"]::after {
+  content: "";
+  background: white;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #0002;
+}
+.toggle input[type="checkbox"]:checked::after {
+  transform: translateX(13px);
+}

@@ -1,0 +1,12 @@
+/target/
+/.lab/
+/dist/
+node_modules/
+.env
+.env.*
+*.log
+*.pfx
+*.pem
+*.key
+Thumbs.db
+.DS_Store

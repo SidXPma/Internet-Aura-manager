@@ -1,0 +1,151 @@
+{
+  "exeSha256": "166869790145d7d5f6a6c5cb3c573054c1ad89739836c5d310766bd3a6ea8e54",
+  "payloadSha256": "8d55ece4a995d0aea3bbe4c1e9039a8656723862e39e56f0eb89890d0778a771",
+  "medians": {
+    "per-connection": [
+      4.0309683,
+      0.5503561,
+      0.3155398000000023
+    ],
+    "shared": [
+      2.0326180999999997,
+      2.0449753999999993,
+      2.059662700000001
+    ]
+  },
+  "results": [
+    {
+      "mode": "per-connection",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 4.0309683,
+      "MiBps": 3.9692696169305033
+    },
+    {
+      "mode": "per-connection",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 0.5503561,
+      "MiBps": 29.0720862365294
+    },
+    {
+      "mode": "per-connection",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 0.2873868999999995,
+      "MiBps": 55.67407561026626
+    },
+    {
+      "mode": "shared",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 2.0295282000000006,
+      "MiBps": 7.883605657709016
+    },
+    {
+      "mode": "shared",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 2.0449753999999993,
+      "MiBps": 7.824054998412208
+    },
+    {
+      "mode": "shared",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 2.059662700000001,
+      "MiBps": 7.768262249930531
+    },
+    {
+      "mode": "per-connection",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 0.5646877999999997,
+      "MiBps": 28.334240619329844
+    },
+    {
+      "mode": "per-connection",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 0.33346939999999997,
+      "MiBps": 47.980414394844026
+    },
+    {
+      "mode": "per-connection",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 4.033499399999998,
+      "MiBps": 3.9667788223793976
+    },
+    {
+      "mode": "shared",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 2.0558953,
+      "MiBps": 7.782497484186087
+    },
+    {
+      "mode": "shared",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 2.0820477999999967,
+      "MiBps": 7.684741916107798
+    },
+    {
+      "mode": "shared",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 2.0467188999999997,
+      "MiBps": 7.817390067585736
+    },
+    {
+      "mode": "per-connection",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 0.3155398000000023,
+      "MiBps": 50.70675711906987
+    },
+    {
+      "mode": "per-connection",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 4.027578000000001,
+      "MiBps": 3.9726108346008435
+    },
+    {
+      "mode": "per-connection",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 0.5457711000000017,
+      "MiBps": 29.316319607249174
+    },
+    {
+      "mode": "shared",
+      "connections": 16,
+      "peak": 16,
+      "seconds": 2.0401928000000042,
+      "MiBps": 7.842396071586943
+    },
+    {
+      "mode": "shared",
+      "connections": 1,
+      "peak": 1,
+      "seconds": 2.0326180999999997,
+      "MiBps": 7.871621334081401
+    },
+    {
+      "mode": "shared",
+      "connections": 8,
+      "peak": 8,
+      "seconds": 2.0408931999999984,
+      "MiBps": 7.839704694003593
+    },
+    {
+      "mode": "no-ranges",
+      "connections": 8,
+      "peak": 1,
+      "seconds": 4.0531178999999975,
+      "MiBps": 3.947578233537201
+    }
+  ]
+}

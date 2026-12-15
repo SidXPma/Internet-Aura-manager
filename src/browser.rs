@@ -1,0 +1,261 @@
+use crate::model::{Kind, parse_url};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+use uuid::Uuid;
+use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+const HOST: &str = "com.internet_aura.manager";
+const CHROME: &str = "chrome-extension://fopegpfmpfdmpaioehdkpnlocfffimlj/";
+const FIREFOX: &str = "manager@internetaura.local";
+const KEYS: &[&str] = &[
+    r"Software\Google\Chrome",
+    r"Software\Microsoft\Edge",
+    r"Software\Chromium",
+    r"Software\BraveSoftware\Brave-Browser",
+    r"Software\Vivaldi",
+    r"Software\Opera Software",
+    r"Software\Mozilla",
+];
+
+pub fn root() -> Result<PathBuf> {
+    let root = if let Some(path) = env::var_os("AURA_DATA_DIR") {
+        PathBuf::from(path)
+    } else {
+        dirs::data_local_dir()
+            .context("Local AppData unavailable")?
+            .join("Internet Aura Manager")
+    };
+    fs::create_dir_all(root.join("inbox"))?;
+    Ok(root)
+}
+
+pub fn folder(root: &Path, firefox: bool) -> PathBuf {
+    root.join("Browser")
+        .join(if firefox { "Firefox" } else { "Chromium" })
+}
+
+fn key(base: &str) -> String {
+    format!(r"{base}\NativeMessagingHosts\{HOST}")
+}
+
+pub fn enabled(root: &Path) -> bool {
+    let Ok(exe) = env::current_exe() else {
+        return false;
+    };
+    let file = root.join("Browser/chromium-host.json");
+    let reg = RegKey::predef(HKEY_CURRENT_USER);
+    reg.open_subkey(key(KEYS[0]))
+        .and_then(|k| k.get_value::<String, _>(""))
+        .is_ok_and(|v| Path::new(&v) == file)
+        && fs::read(file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v["path"] == exe.to_string_lossy().as_ref())
+}
+
+pub fn export(root: &Path) -> Result<()> {
+    for firefox in [false, true] {
+        let dir = folder(root, firefox);
+        fs::create_dir_all(&dir)?;
+        for (name, bytes) in [
+            (
+                "video.js",
+                include_bytes!("../extension/video.js").as_slice(),
+            ),
+            (
+                "icon.png",
+                include_bytes!("../extension/icon.png").as_slice(),
+            ),
+            (
+                "background.js",
+                include_bytes!("../extension/background.js").as_slice(),
+            ),
+            (
+                "popup.html",
+                include_bytes!("../extension/popup.html").as_slice(),
+            ),
+            (
+                "popup.js",
+                include_bytes!("../extension/popup.js").as_slice(),
+            ),
+            (
+                "popup.css",
+                include_bytes!("../extension/popup.css").as_slice(),
+            ),
+        ] {
+            fs::write(dir.join(name), bytes)?;
+        }
+        let mut manifest: Value = serde_json::from_str(include_str!("../extension/manifest.json"))?;
+        if firefox {
+            manifest.as_object_mut().unwrap().remove("key");
+            manifest["background"] = json!({"scripts":["background.js"]});
+            manifest["browser_specific_settings"] = json!({"gecko":{"id":FIREFOX,"strict_min_version":"140.0","data_collection_permissions":{"required":["none"]}}});
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec_pretty(&manifest)?,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn install_chrome(root: &Path) -> Result<()> {
+    register(root, true, &KEYS[..1])
+}
+
+pub fn configure(root: &Path, on: bool) -> Result<()> {
+    register(root, on, KEYS)
+}
+
+fn register(root: &Path, on: bool, keys: &[&str]) -> Result<()> {
+    let reg = RegKey::predef(HKEY_CURRENT_USER);
+    let exe = env::current_exe()?;
+    if on {
+        export(root)?;
+    }
+    for firefox in [false, true] {
+        let host_file = root.join(if firefox {
+            "Browser/firefox-host.json"
+        } else {
+            "Browser/chromium-host.json"
+        });
+        if on {
+            let mut host = json!({"name":HOST,"type":"stdio","path":exe,"description":"Internet Aura Manager"});
+            if firefox {
+                host["allowed_extensions"] = json!([FIREFOX]);
+            } else {
+                host["allowed_origins"] = json!([CHROME]);
+            }
+            fs::write(&host_file, serde_json::to_vec_pretty(&host)?)?;
+        }
+        for base in keys.iter().filter(|v| v.ends_with("Mozilla") == firefox) {
+            let name = key(base);
+            if on {
+                reg.create_subkey(name)?
+                    .0
+                    .set_value("", &host_file.as_os_str())?;
+            } else if reg
+                .open_subkey(&name)
+                .and_then(|k| k.get_value::<String, _>(""))
+                .is_ok_and(|path| Path::new(&path) == host_file)
+            {
+                reg.delete_subkey(name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn from_browser(args: &[String]) -> bool {
+    args.first().is_some_and(|a| a == CHROME) || args.get(1).is_some_and(|a| a == FIREFOX)
+}
+
+pub fn serve() -> Result<()> {
+    let mut input = std::io::stdin().lock();
+    let mut len = [0_u8; 4];
+    input.read_exact(&mut len)?;
+    let size = u32::from_ne_bytes(len) as usize;
+    ensure!((1..=1_048_576).contains(&size), "Invalid native message");
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes)?;
+    let message: Value = serde_json::from_slice(&bytes)?;
+    let result = if message["action"] == "qualities" {
+        crate::youtube::lookup(message["url"].as_str().unwrap_or_default())
+            .map(|levels| json!({"ok":true,"levels":levels}))
+    } else {
+        deliver(&message).map(|()| json!({"ok":true}))
+    };
+    let answer = match result {
+        Ok(reply) => reply,
+        Err(e) => json!({"ok":false,"error":e.to_string()}),
+    };
+    let reply = serde_json::to_vec(&answer)?;
+    let mut out = std::io::stdout().lock();
+    out.write_all(&(reply.len() as u32).to_ne_bytes())?;
+    out.write_all(&reply)?;
+    out.flush()?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Incoming {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub quality: u16,
+    #[serde(default)]
+    pub kind: Option<Kind>,
+}
+
+fn deliver(message: &Value) -> Result<()> {
+    if message["action"] == "ping" {
+        return Ok(());
+    }
+    ensure!(message["action"] == "add", "Unexpected browser action");
+    let batch: Incoming = serde_json::from_value(message.clone())?;
+    let urls = &batch.urls;
+    ensure!(
+        (1..=500).contains(&urls.len()),
+        "Choose 1–500 direct download links"
+    );
+    for url in urls {
+        ensure!(
+            parse_url(url)?.scheme() != "ftp",
+            "Paste FTP links directly into the desktop app"
+        );
+    }
+    let root = root()?;
+    let path = enqueue(&root, &batch)?;
+    let mut cmd = Command::new(env::current_exe()?);
+    cmd.arg("--handoff")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // The browser manages its short-lived native host. The desktop window
+    // should outlive that process even on a cold start.
+    let launch = cmd
+        .creation_flags(0x01000000)
+        .spawn()
+        .or_else(|_| cmd.creation_flags(0).spawn());
+    if let Err(e) = launch {
+        let _ = fs::remove_file(path);
+        return Err(e.into());
+    }
+    let reply = path.with_extension("reply");
+    for _ in 0..300 {
+        thread::sleep(Duration::from_millis(50));
+        if let Ok(result) = fs::read_to_string(&reply) {
+            let _ = fs::remove_file(&reply);
+            ensure!(result == "ok", "{result}");
+            return Ok(());
+        }
+    }
+    let _ = fs::remove_file(path);
+    bail!("No response from Internet Aura Manager")
+}
+
+fn enqueue(root: &Path, batch: &Incoming) -> Result<PathBuf> {
+    let dir = root.join("inbox");
+    let target = dir.join(format!("{}.json", Uuid::new_v4()));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, batch)?;
+    tmp.persist_noclobber(&target)?;
+    Ok(target)
+}
+
+pub fn acknowledge(path: &Path, answer: &str) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    tmp.write_all(answer.as_bytes())?;
+    tmp.persist(path.with_extension("reply"))?;
+    fs::remove_file(path)?;
+    Ok(())
+}
