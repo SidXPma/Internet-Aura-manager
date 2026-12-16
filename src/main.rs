@@ -3,9 +3,13 @@ mod browser;
 mod ftp;
 mod hls;
 mod model;
+mod native;
 mod offline;
 mod queue;
+mod setup;
 mod transfer;
+mod updates;
+mod widget;
 mod youtube;
 
 use anyhow::{Context, Result};
@@ -30,6 +34,23 @@ fn main() {
         let _ = browser::serve();
         return;
     }
+    match setup::handle(&args) {
+        Ok(true) => return,
+        Ok(false) => (),
+        Err(e) => {
+            if std::env::var_os("AURA_DATA_DIR").is_none()
+                && !args.iter().any(|s| {
+                    matches!(
+                        s.as_str(),
+                        "--no-launch" | "--register-install" | "--finish-update"
+                    )
+                })
+            {
+                report(e);
+            }
+            std::process::exit(1);
+        }
+    }
     if args.first().is_some_and(|a| a == "--install-chrome") {
         let result = browser::root().and_then(|root| browser::install_chrome(&root));
         std::process::exit(i32::from(result.is_err()));
@@ -40,20 +61,27 @@ fn main() {
             .and_then(|exe| browser::export(exe.parent().unwrap()));
         std::process::exit(i32::from(result.is_err()));
     }
-    if let Err(e) = desktop(args.first().is_some_and(|a| a == "--handoff")) {
-        rfd::MessageDialog::new()
-            .set_title(NAME)
-            .set_level(rfd::MessageLevel::Error)
-            .set_description(format!("{e:#}"))
-            .show();
+    if let Err(e) = desktop(
+        args.first().is_some_and(|a| a == "--handoff"),
+        args.first().is_some_and(|a| a == "--welcome"),
+    ) {
+        report(e);
     }
+}
+
+fn report(e: anyhow::Error) {
+    rfd::MessageDialog::new()
+        .set_title(NAME)
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(format!("{e:#}"))
+        .show();
 }
 
 fn theme(dark: bool) -> Option<Theme> {
     Some(if dark { Theme::Dark } else { Theme::Light })
 }
 
-fn desktop(handoff: bool) -> Result<()> {
+fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
     let root = browser::root()?;
     let lock = OpenOptions::new()
         .create(true)
@@ -72,7 +100,8 @@ fn desktop(handoff: bool) -> Result<()> {
         Err(e) => return Err(e.into()),
     }
     let state = model::State::load(&root)?;
-    let mut dark = state.settings.dark;
+    let mut settings = state.settings.clone();
+    let dark = settings.dark;
     let queue = Queue::new(root.clone(), state)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -145,6 +174,9 @@ fn desktop(handoff: bool) -> Result<()> {
                         }
                     });
                 }
+                Ok(Action::Desktop { command, text }) => {
+                    let _ = picker.send_event(Notice::Control(command, text));
+                }
                 Ok(action) => {
                     let _ = input.send(action);
                 }
@@ -158,30 +190,195 @@ fn desktop(handoff: bool) -> Result<()> {
     runtime.spawn(queue.run(receiver, move |event| {
         let _ = notify.send_event(event);
     }));
-    events.run(move |event, _, flow| {
-        let _hold = (&lock, &runtime, &context);
+
+    let mut tray = native::Tray::new(&window, events.create_proxy());
+    let mut mini: Option<widget::Widget> = None;
+    let mut updater = updates::Manager::default();
+    let installed = setup::installed(&root);
+    let isolated = std::env::var_os("AURA_DATA_DIR").is_some();
+    let proxy = events.create_proxy();
+    if installed && !isolated {
+        let clock = events.create_proxy();
+        runtime.spawn(async move {
+            use tokio::time::{Duration, sleep};
+            sleep(Duration::from_secs(5)).await;
+            while clock
+                .send_event(Notice::Control("scheduledCheck".into(), None))
+                .is_ok()
+            {
+                sleep(Duration::from_secs(3600)).await;
+            }
+        });
+    }
+    let mut explained = false;
+    events.run(move |event, target, flow| {
+        let _hold = &lock;
         *flow = ControlFlow::Wait;
+        let show = || {
+            window.set_visible(true);
+            window.set_minimized(false);
+            window.set_focus();
+        };
+        let emit = |data: serde_json::Value| {
+            let _ = web.evaluate_script(&format!("window.receive?.({data})"));
+        };
+        let status = |message: String| emit(json!({"type":"update","message":message}));
+        let toggle = |shown| {
+            let _ = sender.send(Action::Widget { shown });
+        };
+        let hide = |tray: &native::Tray, explained: &mut bool| {
+            if tray.available {
+                window.set_visible(false);
+                if !*explained && settings.notifications && !isolated {
+                    tray.message(
+                        NAME,
+                        "Downloads continue in the tray. Right-click the icon to exit.",
+                        false,
+                    );
+                }
+                *explained = true;
+            }
+        };
         match event {
             Event::WindowEvent {
+                window_id,
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                window.set_visible(false);
-                let _ = sender.send(Action::Close);
-            }
-            Event::UserEvent(Notice::Exit) => *flow = ControlFlow::Exit,
-            Event::UserEvent(Notice::Focus) => {
-                window.set_minimized(false);
-                window.set_focus();
-            }
-            Event::UserEvent(Notice::Data(data)) => {
-                if let Some(value) = data["settings"]["dark"].as_bool()
-                    && dark != value
-                {
-                    dark = value;
-                    window.set_theme(theme(value));
+                if window_id != window.id() {
+                    toggle(false);
+                } else if settings.background && tray.available {
+                    hide(&tray, &mut explained);
+                } else {
+                    let _ = sender.send(Action::Close);
                 }
-                let _ = web.evaluate_script(&format!("window.receive({data})"));
+            }
+            Event::UserEvent(Notice::Exit) => {
+                tray.remove();
+                if let Some(update) = updater.pending.take()
+                    && let Err(e) = setup::replace(&root, update)
+                {
+                    report(e);
+                }
+                *flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(Notice::Focus) => show(),
+            Event::UserEvent(Notice::Finished(name, ok)) => {
+                if settings.notifications && !isolated {
+                    tray.message(
+                        if ok {
+                            "Download complete"
+                        } else {
+                            "Download failed"
+                        },
+                        &name,
+                        !ok,
+                    );
+                }
+            }
+            Event::UserEvent(Notice::Update(result)) => {
+                if let Some(message) = updater.finish(result, settings.updates) {
+                    status(message);
+                }
+            }
+            Event::UserEvent(Notice::Control(command, text)) => match command.as_str() {
+                "show" => show(),
+                "hide" => hide(&tray, &mut explained),
+                "exit" => {
+                    let _ = sender.send(Action::Close);
+                }
+                "add" => {
+                    show();
+                    emit(json!({"type":"openAdd","text":text}));
+                }
+                "trayMenu" => tray.menu(settings.widget),
+                "restoreTray" => {
+                    tray.restore();
+                    if !tray.available {
+                        show();
+                    }
+                }
+                "widget" => toggle(!settings.widget),
+                "hideWidget" => toggle(false),
+                "move" => {
+                    if let Some(m) = &mini {
+                        let _ = m.window.drag_window();
+                    }
+                }
+                "miniReady" => {
+                    if let Some(m) = &mini {
+                        m.render();
+                    }
+                }
+                "pause" => {
+                    let _ = sender.send(Action::Pause { id: None });
+                }
+                "resume" => {
+                    let _ = sender.send(Action::Resume { id: None });
+                }
+                "clipboardChanged" => {
+                    if settings.clipboard
+                        && let Some(url) = tray.copied_link()
+                    {
+                        if settings.notifications
+                            && !isolated
+                            && (!window.is_visible() || window.is_minimized())
+                        {
+                            tray.message(NAME, "Copied a link. Open Aura to review it.", false);
+                        }
+                        emit(json!({"type":"clipboard","url":url}));
+                    }
+                }
+                "testNotification" => {
+                    let ok = tray.message(NAME, "Download notifications are ready.", false);
+                    emit(json!({"type":"testNotification","ok":ok}));
+                }
+                "checkUpdates" | "scheduledCheck" => {
+                    let manual = command == "checkUpdates";
+                    if installed && (manual || settings.updates) {
+                        if let Some(message) = updater.start(&root, manual, &runtime, proxy.clone())
+                        {
+                            status(message);
+                        }
+                    } else if manual {
+                        status("Run the Windows installer to enable updates.".into());
+                    }
+                }
+                _ => {}
+            },
+            Event::UserEvent(Notice::Data(mut data)) => {
+                if data["type"] == "state"
+                    && let Ok(next) =
+                        serde_json::from_value::<model::Settings>(data["settings"].clone())
+                {
+                    if settings.dark != next.dark {
+                        window.set_theme(theme(next.dark));
+                    }
+                    if settings.updates && !next.updates {
+                        updater.disable();
+                        status("Automatic updates disabled.".into());
+                    }
+                    settings = next;
+                    data["trayAvailable"] = json!(tray.available);
+                    data["installed"] = json!(installed);
+                    data["welcome"] = json!(std::mem::take(&mut welcome));
+                    data["clipboardReady"] = json!(tray.monitor(settings.clipboard));
+                    if settings.widget && mini.is_none() {
+                        match widget::Widget::new(target, &mut context, proxy.clone()) {
+                            Ok(m) => mini = Some(m),
+                            Err(e) => {
+                                toggle(false);
+                                emit(json!({"type":"error","message":e.to_string()}));
+                            }
+                        }
+                    } else if !settings.widget {
+                        mini = None;
+                    }
+                    if let Some(m) = &mut mini {
+                        m.update(&data);
+                    }
+                }
+                emit(data);
             }
             _ => {}
         }

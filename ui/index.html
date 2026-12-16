@@ -26,8 +26,9 @@
   <header>
     <label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="Search downloads" placeholder="Search downloads"><kbd>Ctrl F</kbd></label>
     <div class="space"></div>
+    <button class="square" data-cmd="widget" id="widget" title="Floating progress widget" aria-label="Floating progress widget"><i data-icon="app-window"></i></button>
     <button class="square" data-cmd="theme" id="theme" aria-label="Switch theme"></button>
-    <button class="primary" data-cmd="add" title="Add download (Ctrl+N)"><i data-icon="plus"></i>Add download</button>
+    <button class="primary" data-cmd="add" id="addLink" title="Drop a link here or press Ctrl+N"><i data-icon="plus"></i>Add download</button>
   </header>
   <section class="bar">
     <h1 id="heading">All downloads</h1><span id="count">0</span>
@@ -36,6 +37,7 @@
     <button class="plain" data-cmd="sort" id="sort" title="Sort downloads"><i data-icon="arrow-up-down"></i><span id="order">Newest first</span><i data-icon="chevron-down"></i></button>
     <button class="square" data-cmd="more" id="more" aria-label="More actions" title="More actions"><i data-icon="ellipsis"></i></button>
   </section>
+  <div id="clipboardBanner" role="status" hidden><i data-icon="link-horizontal"></i><span class="ellipsis" id="clipName"></span><div class="space"></div><button data-cmd="acceptLink">Review link</button><button class="square" aria-label="Dismiss" data-cmd="dismissLink"><i data-icon="x"></i></button></div>
   <div id="warning" role="alert" hidden></div>
   <section class="empty" id="empty">
     <div id="art"><!--ART--></div>
@@ -49,8 +51,8 @@
   </section>
   <footer>
     <span id="activity"></span>
-    <span id="speed"></span>
-    <svg viewBox="0 0 92 24" width="92" height="24" id="spark" aria-label="Recent transfer speed"></svg>
+    <button data-cmd="speed" class="plain" title="Show transfer speed over the last minute"><span id="speed"></span>
+    <svg viewBox="0 0 92 24" width="92" height="24" id="spark" aria-label="Recent transfer speed"></svg></button>
     <div class="space"></div>
     <button class="plain" data-cmd="prefs" title="Bandwidth limit" id="limit"></button>
     <button class="plain" data-cmd="reveal" id="destination"></button>

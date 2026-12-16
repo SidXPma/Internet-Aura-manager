@@ -140,3 +140,47 @@ test("manifest scripts and popup scripts parse and ship in the executable", () =
   }
   assert.equal(manifest.author, "Sidhant");
 });
+test("refresh unpacked files only once for a newer native host", async () => {
+  let alarm,
+    version = manifest.version,
+    count = 0;
+  const state = {},
+    ignore = { addListener() {} };
+  const chrome = {
+    alarms: {
+      onAlarm: {
+        addListener(fn) {
+          alarm = fn;
+        },
+      },
+    },
+    runtime: {
+      onStartup: ignore,
+      onInstalled: ignore,
+      onMessage: ignore,
+      getManifest: () => manifest,
+      reload() {
+        count++;
+      },
+      async sendNativeMessage(host, request) {
+        assert.equal(request.action, "version");
+        return { ok: true, version };
+      },
+    },
+    downloads: { onCreated: ignore },
+    contextMenus: { onClicked: ignore },
+    storage: { local: { get: async () => state, set: async (obj) => Object.assign(state, obj) } },
+  };
+  vm.runInNewContext(source, { chrome, URL });
+  const check = () => alarm({ name: "aura-extension-update" });
+  await check();
+  for (version of ["0.1.0", "9.1.0-beta", "0.0.99"]) await check();
+  assert.equal(count, 0);
+  version = "9.1.0";
+  await check();
+  await check();
+  assert.equal(count, 1);
+  version = "9.10.1";
+  await check();
+  assert.equal(count, 2);
+});

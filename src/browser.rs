@@ -109,6 +109,10 @@ pub fn export(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn stage(root: &Path) -> Result<()> {
+    register(root, true, &[])
+}
+
 pub fn install_chrome(root: &Path) -> Result<()> {
     register(root, true, &KEYS[..1])
 }
@@ -169,7 +173,9 @@ pub fn serve() -> Result<()> {
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes)?;
     let message: Value = serde_json::from_slice(&bytes)?;
-    let result = if message["action"] == "qualities" {
+    let result = if message["action"] == "version" {
+        Ok(json!({"ok":true,"version":env!("CARGO_PKG_VERSION")}))
+    } else if message["action"] == "qualities" {
         crate::youtube::lookup(message["url"].as_str().unwrap_or_default())
             .map(|levels| json!({"ok":true,"levels":levels}))
     } else {

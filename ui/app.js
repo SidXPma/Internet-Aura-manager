@@ -1,6 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const send = (action, data = {}) => window.ipc.postMessage(JSON.stringify({ action, ...data }));
+const desktop = (command, text) => send("desktop", { command, text });
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -43,7 +44,13 @@ const category = (name) =>
   Object.keys(types).find((k) => types[k][2].split(" ").includes(name.split(".").pop().toLowerCase())) ||
   "other";
 const orders = ["Newest first", "Oldest first", "Name A–Z", "Largest first"];
-const rates = Array(34).fill(0);
+const rates = [],
+  histories = new Map();
+let installed = false,
+  trayAvailable = false,
+  updateMessage = "",
+  clipLink = "",
+  clipTimer;
 let jobs = [],
   settings = {},
   connected = false,
@@ -120,6 +127,7 @@ function nav() {
   $("bulk").hidden = !running && !jobs.some((j) => j.status === "paused");
   update($("bulk"), running ? icon("pause") + "Pause all" : icon("play") + "Resume all");
   update($("theme"), icon(settings.dark ? "sun" : "moon"));
+  $("widget").setAttribute("aria-pressed", Boolean(settings.widget));
   $("theme").title = "Switch to " + (settings.dark ? "light" : "dark") + " theme";
 }
 function footer() {
@@ -135,30 +143,74 @@ function footer() {
   );
   $("destination").title = folder;
 }
-setInterval(() => {
-  rates.shift();
-  rates.push(jobs.reduce((s, j) => s + j.speed, 0));
-  const max = Math.max(1, ...rates);
-  const line = rates
+function sample(points, value) {
+  points.push(value);
+  if (points.length > 60) points.shift();
+}
+function curve(points, width, height) {
+  const max = Math.max(1, ...points);
+  const values = [...Array(60 - points.length).fill(0), ...points];
+  return values
     .map(
-      (v, i) =>
-        (i === 0 ? "M" : "L") +
-        ((i * 92) / (rates.length - 1)).toFixed(1) +
+      (n, i) =>
+        (i ? "L" : "M") +
+        ((i * width) / 59).toFixed(1) +
         " " +
-        (20 - (17 * v) / max).toFixed(1),
+        (height - 3 - ((height - 8) * n) / max).toFixed(1),
     )
     .join("");
+}
+function chart(points, live) {
+  const line = curve(points, 420, 116);
+  const average = points.reduce((sum, n) => sum + n, 0) / Math.max(1, points.length);
+  return (
+    '<div class="chart"><div class="stats">' +
+    [
+      ["Current", live],
+      ["Average", average],
+      ["Peak", Math.max(0, ...points)],
+    ]
+      .map(([label, n]) => "<span>" + label + "<strong>" + bytes(n) + "/s</strong></span>")
+      .join("") +
+    '</div><svg viewBox="0 0 420 116" role="img" aria-label="Transfer speed over the last minute">' +
+    '<defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".32"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/></linearGradient></defs>' +
+    '<path d="M0 5H420M0 41H420M0 77H420M0 113H420" stroke="var(--border)" stroke-dasharray="3 5" fill="none"/>' +
+    '<path d="' +
+    line +
+    'V116H0Z" fill="url(#area)"/><path d="' +
+    line +
+    '" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/></svg>' +
+    '<div class="ticks"><span>60s ago</span><span>30s</span><span>Now</span></div></div>'
+  );
+}
+const totalRate = () => jobs.reduce((n, j) => n + j.speed, 0);
+function drawMonitor() {
+  update($("monitor"), chart(rates, totalRate()));
+}
+setInterval(() => {
+  sample(rates, totalRate());
+  const ids = new Set(jobs.map((j) => j.id));
+  for (const id of histories.keys()) if (!ids.has(id)) histories.delete(id);
+  for (const j of jobs) {
+    if (j.status === "downloading" && !histories.has(j.id)) histories.set(j.id, []);
+    const points = histories.get(j.id);
+    if (points) {
+      sample(points, j.speed);
+      if (!active(j) && !points.some(Boolean)) histories.delete(j.id);
+    }
+  }
+  const line = curve(rates, 92, 24);
   update(
     $("spark"),
     '<path d="' +
       line +
-      'V23H0Z" fill="currentColor" opacity=".09"/><path d="' +
+      'V24H0Z" fill="currentColor" opacity=".12"/><path d="' +
       line +
-      '" stroke="currentColor" fill="none" stroke-width="1.6" opacity="' +
-      (max === 1 ? 0.28 : 1) +
-      '"/>',
+      '" stroke="currentColor" fill="none" stroke-width="1.6"/>',
   );
-}, 700);
+  if (modal === "speed") drawMonitor();
+  if (modal === "detail") showDetails();
+}, 1000);
 function file(j) {
   const k = category(j.name),
     size = j.done && j.status !== "complete" ? bytes(j.done) + " of " + bytes(j.total) : bytes(j.total);
@@ -182,7 +234,8 @@ function file(j) {
 function progress(j) {
   const k = j.status;
   let label = icon(filters[k][1]) + filters[k][0];
-  if (k === "queued" && future(j)) label = icon("clock") + esc(fmtDate(j.scheduled));
+  if (k === "queued" && future(j))
+    label = icon("clock") + (j.recoveries ? "Retry · " : "") + esc(fmtDate(j.scheduled));
   if (k === "downloading")
     label =
       j.phase === "Downloading"
@@ -382,10 +435,30 @@ function links() {
     ),
   ];
 }
+const options = ["adaptive", "recovery", "background", "widget", "notifications", "clipboard", "updates"];
+function choice(key, title, hint = "", disabled = false) {
+  return (
+    '<label class="choice"><input id="' +
+    key +
+    'Option" type="checkbox" ' +
+    (settings[key] ? "checked " : "") +
+    (disabled ? "disabled" : "") +
+    "><span>" +
+    title +
+    (hint ? "<small>" + hint + "</small>" : "") +
+    "</span></label>"
+  );
+}
 function prefs() {
   popup(
     "Settings",
-    folderField("Default download folder") +
+    '<div class="tabs">' +
+      ["Downloads", "Desktop", "Updates"]
+        .map((tab, i) => btn("tab", tab, "", "", 'data-tab="' + i + '" aria-pressed="' + (i === 0) + '"'))
+        .join("") +
+      "</div>" +
+      '<section class="preferences">' +
+      folderField("Default download folder") +
       '<div class="flex"><label>Simultaneous files<input id="parallel" type="number" required min="1" max="8" value="' +
       settings.parallel +
       '"></label>' +
@@ -395,10 +468,58 @@ function prefs() {
       '<label>Speed limit in KB/s <span class="small">· 0 for unlimited</span><input id="cap" type="number" required min="0" max="1000000" value="' +
       settings.limit +
       '"></label>' +
+      choice(
+        "adaptive",
+        "Adaptive acceleration",
+        "Adjust connections as throughput changes, up to your maximum.",
+      ) +
+      choice(
+        "recovery",
+        "Recover interrupted downloads",
+        "Retry temporary failures and restart interrupted jobs on launch.",
+      ) +
+      '</section><section class="preferences" hidden>' +
       '<label>Appearance<select id="appearance"><option>Light</option><option ' +
       (settings.dark ? "selected" : "") +
       ">Dark</option></select></label>" +
-      '<p class="small">Speed changes apply immediately. Connection changes apply to new and resumed downloads.</p>',
+      choice(
+        "background",
+        "Close to the system tray",
+        trayAvailable
+          ? "Keep downloading in the background. Choose Exit to quit."
+          : "Tray unavailable. Closing the window will quit.",
+        !trayAvailable,
+      ) +
+      choice("widget", "Show floating progress widget", "Keep a compact view above other windows.") +
+      choice(
+        "clipboard",
+        "Detect copied links",
+        "Offer to add a copied URL. Nothing downloads without your approval.",
+      ) +
+      choice(
+        "notifications",
+        "Windows notifications",
+        "Notify me when downloads finish or fail.",
+        !trayAvailable,
+      ) +
+      (trayAvailable
+        ? "<div>" +
+          btn("testNotification", "Send a test notification", "") +
+          '</div><p class="small" id="notificationStatus" role="status"></p>'
+        : "") +
+      '</section><section class="preferences" hidden>' +
+      choice(
+        "updates",
+        "Update Aura and browser files automatically",
+        installed
+          ? "Check GitHub daily. Verified updates install when you choose Exit."
+          : "Use the Windows installer to enable updates.",
+        !installed,
+      ) +
+      (installed ? "<div>" + btn("checkUpdates", "Check for updates", "refresh-cw") + "</div>" : "") +
+      '<p class="small" id="updateStatus" role="status">' +
+      esc(updateMessage) +
+      '</p><div class="box"><strong>Browser updates</strong>Load the unpacked extension from the Browser extension panel. Keep it in that folder so it can reload new files. Browsers may ask you to approve new permissions.</div></section>',
     cancel() + submit("Save settings"),
     "prefs",
   );
@@ -489,6 +610,7 @@ function showDetails() {
     file(j) +
       progress(j) +
       lanes +
+      (histories.has(j.id) || j.status === "downloading" ? chart(histories.get(j.id) || [], j.speed) : "") +
       (j.error ? '<div class="error">' + esc(j.error) + "</div>" : "") +
       "<dl>" +
       fields.map(([name, value]) => "<dt>" + name + "</dt><dd>" + esc(value) + "</dd>").join("") +
@@ -558,6 +680,35 @@ document.addEventListener("click", async (e) => {
   const cmd = b.dataset.cmd,
     j = job(id);
   switch (cmd) {
+    case "tab":
+      document.querySelectorAll("[data-tab]").forEach((t) => t.setAttribute("aria-pressed", b === t));
+      document
+        .querySelectorAll(".preferences")
+        .forEach((page, i) => (page.hidden = i !== Number(b.dataset.tab)));
+      break;
+    case "widget":
+    case "checkUpdates":
+    case "testNotification":
+    case "exit":
+    case "hide":
+      desktop(cmd);
+      break;
+    case "acceptLink":
+      if (clipLink) add(clipLink);
+      dismissLink();
+      break;
+    case "dismissLink":
+      dismissLink();
+      break;
+    case "speed":
+      popup(
+        "Transfer speed",
+        '<div id="monitor"></div><p class="small">All downloads · last 60 seconds</p>',
+        "",
+        "speed",
+      );
+      drawMonitor();
+      break;
     case "qualities":
       if (links().length === 1) {
         b.disabled = true;
@@ -654,6 +805,7 @@ document.addEventListener("click", async (e) => {
       break;
     case "more":
       menu(b, [
+        btn("speed", "Transfer speed", "gauge", ""),
         btn("reveal", "Open downloads", "folder-open", ""),
         btn("resume", "Resume paused", "play", "", jobs.some((j) => j.status === "paused") ? "" : "disabled"),
         btn(
@@ -663,6 +815,8 @@ document.addEventListener("click", async (e) => {
           "",
           jobs.some((j) => j.status === "complete") ? "" : "disabled",
         ),
+        trayAvailable ? btn("hide", "Hide to tray", "app-window", "") : "",
+        btn("exit", "Exit", "x", ""),
       ]);
       break;
     case "rowMenu":
@@ -708,6 +862,8 @@ $("form").onsubmit = (e) => {
   } else if (modal === "prefs") {
     send("settings", {
       settings: {
+        ...settings,
+        ...Object.fromEntries(options.map((key) => [key, $(key + "Option").checked])),
         folder: $("folder").value.trim(),
         limit: +$("cap").value,
         parallel: +$("parallel").value,
@@ -745,27 +901,76 @@ document.addEventListener("paste", (e) => {
     add(e.clipboardData.getData("text/plain"));
   }
 });
+function dismissLink() {
+  clearTimeout(clipTimer);
+  clipLink = "";
+  $("clipName").textContent = "";
+  $("clipboardBanner").hidden = true;
+}
+function dragState(show, button = false) {
+  $("drop").hidden = !show || button;
+  $("addLink").classList.toggle("over", show && button);
+}
 document.addEventListener("dragover", (e) => {
   e.preventDefault();
-  if (!modal) $("drop").hidden = false;
+  if (!modal) dragState(true, !!e.target.closest?.("#addLink"));
 });
 document.addEventListener("dragleave", (e) => {
-  if (!e.relatedTarget) $("drop").hidden = true;
+  if (!e.relatedTarget) dragState(false);
 });
 document.addEventListener("drop", (e) => {
   e.preventDefault();
-  $("drop").hidden = true;
-  const text = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
-  if (text && !modal) add(text);
+  dragState(false);
+  const raw = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
+  const text = raw
+    .split(/\r?\n/)
+    .map((v) => v.trim())
+    .filter((v) => /^(https?|ftp):\/\//i.test(v))
+    .join("\n");
+  if (!modal && text) add(text);
+  else if (!modal) toast("Drop an HTTP, HTTPS or FTP link.");
 });
 window.receive = (data) => {
   switch (data.type) {
+    case "openAdd":
+      if (modal === "add" && data.text) {
+        $("urls").value = [$("urls").value, data.text].filter(Boolean).join("\n");
+        $("urls").oninput();
+      } else if (!modal) add(data.text || "");
+      else if (data.text) toast("Finish this dialog before dropping a link.");
+      break;
+    case "update":
+      updateMessage = data.message;
+      if (modal === "prefs") $("updateStatus").textContent = updateMessage;
+      else if (updateMessage.includes("verified") && !modal) toast(updateMessage);
+      break;
+    case "testNotification":
+      if ($("notificationStatus"))
+        $("notificationStatus").textContent = data.ok
+          ? "Sent to Windows. Check notification settings if it doesn’t appear."
+          : "Windows could not show a notification.";
+      break;
+    case "clipboard":
+      if (settings.clipboard) {
+        dismissLink();
+        clipLink = data.url;
+        $("clipName").textContent = "Link copied from " + new URL(clipLink).hostname;
+        $("clipboardBanner").hidden = false;
+        clipTimer = setTimeout(dismissLink, 25000);
+      }
+      break;
     case "state":
+      installed = !!data.installed;
+      trayAvailable = !!data.trayAvailable;
       ({ jobs, settings, connected, browserPath } = data);
       document.documentElement.dataset.theme = settings.dark ? "dark" : "light";
+      if (!settings.clipboard && clipLink) dismissLink();
+      if (settings.clipboard && data.clipboardReady === false)
+        data.warning ||= "Clipboard monitoring is unavailable.";
       $("warning").hidden = !data.warning;
       $("warning").textContent = data.warning || "";
       render();
+      if (data.welcome) browser();
       break;
     case "qualities":
       if (modal === "add" && $("probe") && data.url === links()[0]) {

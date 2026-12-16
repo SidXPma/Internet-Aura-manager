@@ -110,3 +110,32 @@ api.downloads.onCreated.addListener(async (item) => {
     await badge("Sent to the manager. Check for a duplicate browser download.");
   }
 });
+
+// The installed app refreshes the unpacked files on disk. Reload at most once
+// per host version, including when a user loaded a separate copy of the ZIP.
+const UPDATE_ALARM = "aura-extension-update";
+async function refreshExtension() {
+  try {
+    const reply = await api.runtime.sendNativeMessage(HOST, { action: "version" });
+    if (!reply?.ok || !/^\d+\.\d+\.\d+$/.test(reply.version)) return;
+    const current = api.runtime.getManifest().version.split(".").map(Number);
+    const next = reply.version.split(".").map(Number);
+    const i = next.findIndex((v, k) => v !== current[k]);
+    if (i < 0 || next[i] < current[i]) return;
+    const { reloadAttempt } = await api.storage.local.get("reloadAttempt");
+    if (reloadAttempt === reply.version) return;
+    await api.storage.local.set({ reloadAttempt: reply.version });
+    api.runtime.reload();
+  } catch {
+    // Bridge disabled, disconnected or unavailable. Try again on the next alarm.
+  }
+}
+if (api.alarms) {
+  const schedule = () => api.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
+  api.runtime.onInstalled.addListener(schedule);
+  api.runtime.onStartup.addListener(() => {
+    schedule();
+    return refreshExtension();
+  });
+  api.alarms.onAlarm.addListener(({ name }) => name === UPDATE_ALARM && refreshExtension());
+}

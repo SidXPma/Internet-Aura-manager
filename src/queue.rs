@@ -21,23 +21,51 @@ use tokio_util::sync::CancellationToken;
 pub enum Event {
     Data(Value),
     Focus,
+    Control(String, Option<String>),
+    Finished(String, bool),
+    Update(Result<Option<crate::updates::Update>, String>),
     Exit,
 }
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
     Ready,
+    Desktop {
+        command: String,
+        text: Option<String>,
+    },
+    Widget {
+        shown: bool,
+    },
     Add(Add),
-    Qualities { url: String },
-    Pause { id: Option<String> },
-    Resume { id: Option<String> },
-    Remove { id: String },
+    Qualities {
+        url: String,
+    },
+    Pause {
+        id: Option<String>,
+    },
+    Resume {
+        id: Option<String>,
+    },
+    Remove {
+        id: String,
+    },
     Clear,
-    Reveal { id: Option<String> },
-    Browse { folder: PathBuf },
-    Settings { settings: Settings },
-    Browser { enabled: bool },
-    Extension { firefox: bool },
+    Reveal {
+        id: Option<String>,
+    },
+    Browse {
+        folder: PathBuf,
+    },
+    Settings {
+        settings: Settings,
+    },
+    Browser {
+        enabled: bool,
+    },
+    Extension {
+        firefox: bool,
+    },
     Close,
 }
 
@@ -153,7 +181,13 @@ impl Queue {
                 self.ready = true;
                 return Ok(());
             }
-            Action::Close | Action::Browse { .. } | Action::Qualities { .. } => return Ok(()),
+            Action::Widget { shown } => {
+                self.settings.widget = shown;
+            }
+            Action::Desktop { .. }
+            | Action::Close
+            | Action::Browse { .. }
+            | Action::Qualities { .. } => return Ok(()),
             Action::Add(spec) => {
                 let count = spec.urls.len();
                 self.add(spec)?;
@@ -186,6 +220,7 @@ impl Queue {
                         j.status = Status::Queued;
                         if id.is_some() {
                             j.scheduled = 0;
+                            j.recoveries = 0;
                         }
                         j.error.clear();
                     }
@@ -249,7 +284,7 @@ impl Queue {
         self.persist()
     }
 
-    async fn collect(&mut self) -> bool {
+    async fn collect(&mut self, send: &impl Fn(Event)) -> bool {
         let finished: Vec<_> = self
             .running
             .iter()
@@ -269,13 +304,29 @@ impl Queue {
             j.phase.clear();
             j.active = 0;
             if j.status == Status::Complete {
+                j.recoveries = 0;
+                if self.settings.notifications {
+                    send(Event::Finished(j.name.clone(), true));
+                }
                 continue;
             }
             if task.token.is_cancelled() {
                 j.status = Status::Paused;
             } else if let Err(e) = result {
-                j.status = Status::Failed;
-                j.error = format!("{e:#}");
+                if self.settings.recovery
+                    && let Some(delay) = crate::transfer::recovery_delay(&e, j.recoveries)
+                {
+                    j.recoveries = j.recoveries.saturating_add(1);
+                    j.status = Status::Queued;
+                    j.scheduled = now() + delay;
+                    j.error = format!("Connection interrupted. Retrying in {delay}s.");
+                } else {
+                    j.status = Status::Failed;
+                    j.error = format!("{e:#}");
+                    if self.settings.notifications {
+                        send(Event::Finished(j.name.clone(), false));
+                    }
+                }
             }
         }
         !finished.is_empty()
@@ -303,11 +354,13 @@ impl Queue {
                 client: self.client.clone(),
                 job: entry.clone(),
                 connections: self.settings.connections,
+                adaptive: self.settings.adaptive,
                 limiter: self.limiter.clone(),
             };
             let token = CancellationToken::new();
             j.status = Status::Downloading;
             j.phase = "Connecting".into();
+            j.error.clear();
             j.scheduled = 0;
             self.running.insert(
                 j.id.clone(),
@@ -391,7 +444,7 @@ impl Queue {
                     redraw=true;
                 }
             }
-            let finished = self.collect().await;
+            let finished = self.collect(&send).await;
             let started = self.schedule();
             let busy = !self.running.is_empty();
             if finished
@@ -419,13 +472,13 @@ impl Queue {
             running.token.cancel();
         }
         while !self.running.is_empty() {
-            self.collect().await;
+            self.collect(&|_| {}).await;
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         for key in restart {
             if let Ok(job) = self.find(&key) {
                 let mut j = job.lock().unwrap();
-                if j.status == Status::Paused {
+                if j.status == Status::Paused && self.settings.recovery {
                     j.status = Status::Queued;
                 }
             }

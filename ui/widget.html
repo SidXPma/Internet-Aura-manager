@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Aura mini</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #141622;
+        color: #f7f8ff;
+        font:
+          13px "Segoe UI",
+          sans-serif;
+        user-select: none;
+        height: 100vh;
+        border: 1px solid #454366;
+        overflow: hidden;
+      }
+      header,
+      footer,
+      .buttons,
+      button {
+        display: flex;
+        align-items: center;
+      }
+      header {
+        gap: 7px;
+        cursor: move;
+        padding: 9px 10px 5px 14px;
+      }
+      strong {
+        font-size: 13px;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 600;
+      }
+      .buttons {
+        gap: 3px;
+      }
+      button {
+        background: transparent;
+        color: #c6c8dd;
+        border: none;
+        justify-content: center;
+        padding: 6px;
+        border-radius: 7px;
+        cursor: pointer;
+        font: inherit;
+      }
+      button:hover {
+        background: #3b385b;
+        color: white;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      #add {
+        color: #eeeaff;
+        background: #5844d7;
+        font-weight: 600;
+        gap: 5px;
+        padding: 7px 11px;
+      }
+      #add svg {
+        width: 14px;
+        height: 14px;
+      }
+      #add:hover {
+        background: #735efa;
+      }
+      #bar {
+        margin: 4px 14px 7px;
+        height: 5px;
+        border-radius: 6px;
+        background: #303148;
+        overflow: hidden;
+      }
+      #fill {
+        height: 100%;
+        background: linear-gradient(90deg, #8368ff, #4ae7c0);
+        width: 0;
+        transition: width 0.25s;
+      }
+      footer {
+        margin: 0 14px;
+        gap: 9px;
+      }
+      #speed {
+        font-weight: 600;
+        color: #a5ffe3;
+        font-size: 13px;
+      }
+      #trend {
+        width: 54px;
+        height: 22px;
+        color: #9785ff;
+      }
+      #percent {
+        flex: 1;
+        color: #c5c4d8;
+        font-size: 12px;
+      }
+      body.light {
+        background: #fafaff;
+        color: #171930;
+        border-color: #c2bfdd;
+      }
+      .light .buttons button {
+        color: #505574;
+      }
+      .light .buttons button:hover {
+        background: #eae8ff;
+      }
+      .light #bar {
+        background: #e6e6f4;
+      }
+      .light #speed {
+        color: #087456;
+      }
+      .light #trend {
+        color: #6046db;
+      }
+      .light #percent {
+        color: #525979;
+      }
+      body.light.over {
+        background: #eceaff;
+      }
+      body.over {
+        background: #29244b;
+        outline: 2px dashed #9f95ff;
+        outline-offset: -4px;
+      }
+      button:disabled {
+        opacity: 0.38;
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body>
+    <header id="move">
+      <strong id="name">Internet Aura Manager</strong>
+      <div class="buttons">
+        <button id="toggle" title="Pause all" aria-label="Pause all">
+          <svg viewBox="0 0 20 20"><path id="togglePath" d="M7 4v12M13 4v12" /></svg>
+        </button>
+        <button id="restore" title="Open manager" aria-label="Open manager">
+          <svg viewBox="0 0 20 20"><path d="M8 4H4v12h12v-4M10 10l6-6m-5 0h5v5" /></svg>
+        </button>
+        <button id="hide" title="Hide widget" aria-label="Hide widget">
+          <svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15" /></svg>
+        </button>
+      </div>
+    </header>
+    <div id="bar"><div id="fill"></div></div>
+    <footer>
+      <span id="speed">0 B/s</span><svg viewBox="0 0 54 22" id="trend"><path id="line" /></svg
+      ><span id="percent">Ready</span
+      ><button id="add" title="Drop a link here or click to add">
+        <svg viewBox="0 0 20 20"><path d="M10 3v14M3 10h14" /></svg>Add link
+      </button>
+    </footer>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const send = (command, text) => window.ipc.postMessage(JSON.stringify({ command, text }));
+      $("move").onmousedown = (e) => {
+        if (e.button === 0 && !e.target.closest("button")) send("move");
+      };
+      $("restore").onclick = () => send("show");
+      $("hide").onclick = () => send("hideWidget");
+      $("add").onclick = () => send("add");
+      let pause = true;
+      $("toggle").onclick = () => send(pause ? "pause" : "resume");
+      window.ondragover = (e) => {
+        e.preventDefault();
+        document.body.classList.add("over");
+      };
+      window.ondragleave = (e) => {
+        if (!e.relatedTarget) document.body.classList.remove("over");
+      };
+      window.ondrop = (e) => {
+        e.preventDefault();
+        document.body.classList.remove("over");
+        const links = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"))
+          .split(/\r?\n/)
+          .filter((s) => /^(https?|ftp):\/\//i.test(s.trim()))
+          .join("\n");
+        if (links) send("add", links);
+      };
+      function format(v) {
+        const i = Math.min(3, Math.floor(Math.log(Math.max(1, v)) / Math.log(1024)));
+        return +(v / 1024 ** i).toFixed(1) + " " + ["B", "KB", "MB", "GB"][i] + "/s";
+      }
+      let historyPoints = Array(27).fill(0);
+      window.renderMini = ({ name, count, speed, progress, paused, dark, running }) => {
+        document.body.classList.toggle("light", !dark);
+        pause = count > 0;
+        $("name").textContent = name || "Internet Aura Manager";
+        $("toggle").disabled = !pause && !paused;
+        $("toggle").title = pause ? "Pause all" : "Resume all";
+        $("toggle").setAttribute("aria-label", $("toggle").title);
+        $("togglePath").setAttribute("d", pause ? "M7 4v12M13 4v12" : "M6 4l10 6-10 6Z");
+        $("speed").textContent = format(speed);
+        $("percent").textContent =
+          progress != null
+            ? progress + "%"
+            : count
+              ? count + (running ? " active" : " queued")
+              : paused
+                ? "Paused"
+                : "Ready";
+        $("fill").style.width = (progress || 0) + "%";
+        historyPoints.push(speed);
+        historyPoints.shift();
+        const max = Math.max(1, ...historyPoints);
+        $("line").setAttribute(
+          "d",
+          historyPoints.map((n, i) => (i ? "L" : "M") + (i * 2 + 1) + " " + (19 - (16 * n) / max)).join(" "),
+        );
+      };
+      send("miniReady");
+    </script>
+  </body>
+</html>

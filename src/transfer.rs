@@ -56,6 +56,7 @@ pub struct Transfer {
     pub client: Client,
     pub job: Shared,
     pub connections: usize,
+    pub adaptive: bool,
     pub limiter: Arc<Limiter>,
 }
 
@@ -178,6 +179,101 @@ pub(crate) fn check_status(r: Response) -> Result<Response> {
     Ok(r.error_for_status()?)
 }
 
+pub(crate) fn transient(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.is_timeout()
+            || e.is_connect()
+            || e.is_body()
+            || e.status()
+                .is_some_and(|s| s.is_server_error() || matches!(s.as_u16(), 408 | 429))
+    }) || err.downcast_ref::<std::io::Error>().is_some_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::HostUnreachable
+        )
+    })
+}
+pub(crate) fn recovery_delay(err: &anyhow::Error, count: u32) -> Option<u64> {
+    let delay = (15u64 << count.min(5)).min(300);
+    if let Some(busy) = err.downcast_ref::<ServerBusy>() {
+        return (busy.delay.as_secs() <= 3600 && count < 6)
+            .then(|| delay.max(busy.delay.as_secs()));
+    }
+    if !transient(err) {
+        return None;
+    }
+    let disconnected = err
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.is_connect());
+    (count < 8 || disconnected).then_some(delay)
+}
+
+// Compare throughput before and after a concurrency increase. If more
+// requests add little throughput, return to the previous level and cool down.
+struct Adaptive {
+    target: usize,
+    ceiling: usize,
+    reference: Option<(usize, u64)>,
+    cooldown: u8,
+}
+impl Adaptive {
+    fn new(ceiling: usize, remaining: u64, limit: u32) -> Self {
+        let mut controller = Self {
+            target: if remaining >= 32 * 1024 * 1024 {
+                ceiling.min(4)
+            } else {
+                ceiling
+            },
+            ceiling,
+            reference: None,
+            cooldown: 0,
+        };
+        controller.target = controller.target.min(controller.cap(limit));
+        controller
+    }
+    fn cap(&self, limit: u32) -> usize {
+        if limit == 0 {
+            self.ceiling
+        } else {
+            self.ceiling.min(limit.div_ceil(512) as usize)
+        }
+    }
+    fn sample(&mut self, speed: u64, limit: u32, active: usize, remaining: u64) {
+        let cap = self.cap(limit);
+        if cap < self.target {
+            self.target = cap;
+            self.reference = None;
+            return;
+        }
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return;
+        }
+        if let Some((previous, baseline)) = self.reference.take()
+            && speed < baseline.saturating_mul(110) / 100
+        {
+            self.target = previous.min(cap);
+            self.cooldown = 12;
+            return;
+        }
+        if speed == 0
+            || active < self.target
+            || remaining < MIN_SPLIT * self.target as u64
+            || self.target >= cap
+            || (limit > 0 && speed >= limit as u64 * 950)
+        {
+            return;
+        }
+        self.reference = Some((self.target, speed));
+        self.target = (self.target * 2).min(cap);
+    }
+}
 impl Transfer {
     // Derived requests for a playlist or offline archive stay on the selected origin.
     pub(crate) fn scoped_client(base: &reqwest::Url) -> Result<Client> {
@@ -278,20 +374,7 @@ impl Transfer {
                 match self.attempt().await {
                     Ok(()) => return self.finish().await,
                     Err(err) => {
-                        let retryable =
-                            err.downcast_ref::<reqwest::Error>().is_some_and(|e| {
-                                e.status().is_none_or(|s| {
-                                    s.is_server_error() || matches!(s.as_u16(), 408 | 429)
-                                })
-                            }) || err.downcast_ref::<std::io::Error>().is_some_and(|e| {
-                                matches!(
-                                    e.kind(),
-                                    std::io::ErrorKind::UnexpectedEof
-                                        | std::io::ErrorKind::TimedOut
-                                        | std::io::ErrorKind::ConnectionReset
-                                        | std::io::ErrorKind::ConnectionAborted
-                                )
-                            });
+                        let retryable = transient(&err);
                         let overload = err.downcast_ref::<ServerBusy>();
                         if (!retryable && overload.is_none()) || attempt == 3 {
                             return Err(err);
@@ -453,23 +536,51 @@ impl Transfer {
     async fn parallel(&self, url: &str, size: u64, tag: &str) -> Result<()> {
         let mut busy = HashSet::new();
         let mut workers = FuturesUnordered::new();
+        let mut stops = std::collections::BTreeMap::new();
+        let mut last = self.job.lock().unwrap().done;
+        let limit = || self.limiter.limit.load(Ordering::Relaxed);
+        let mut adaptive = Adaptive::new(self.connections, size.saturating_sub(last), limit());
+        if !self.adaptive {
+            adaptive.target = self.connections;
+        }
+        let mut tick = tokio::time::interval(Duration::from_millis(650));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.tick().await;
+        let mut sampled = std::time::Instant::now();
         loop {
             {
-                let mut j = self.job.lock().unwrap();
-                while busy.len() < self.connections {
-                    let Some(i) = claim(&mut j.parts, &busy) else {
+                let mut job = self.job.lock().unwrap();
+                while busy.len() < adaptive.target {
+                    let Some(i) = claim(&mut job.parts, &busy) else {
                         break;
                     };
+                    let stop = CancellationToken::new();
+                    stops.insert(i, stop.clone());
                     busy.insert(i);
-                    workers.push(self.segment(url, size, tag, i));
+                    workers.push(async move {
+                        tokio::select! {
+                            biased;
+                            _=stop.cancelled()=>Ok(i),
+                            result=self.segment(url,size,tag,i)=>result
+                        }
+                    });
                 }
-                j.active = busy.len();
+                job.active = busy.len();
             }
-            match workers.next().await {
-                Some(result) => {
-                    busy.remove(&result?);
+            tokio::select! {
+                next=workers.next()=>match next{
+                    Some(result)=>{let i=result?;busy.remove(&i);stops.remove(&i);}
+                    None=>return Ok(())
+                },
+                _=tick.tick(),if self.adaptive=>{
+                    let done=self.job.lock().unwrap().done;
+                    let speed=(done.saturating_sub(last) as f64 / sampled.elapsed().as_secs_f64()) as u64;
+                    sampled=std::time::Instant::now();
+                    last=done;
+                    adaptive.sample(speed,limit(),busy.len(),size.saturating_sub(done));
+                    // A retired worker leaves an exact checkpoint for the next claim.
+                    for token in stops.values().skip(adaptive.target){ token.cancel(); }
                 }
-                None => return Ok(()),
             }
         }
     }
@@ -606,6 +717,31 @@ fn publish(job: &mut Job, path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn feedback_reverts_flat_speed_and_honors_limit() {
+        let size = 100 * 1024 * 1024;
+        let mut a = super::Adaptive::new(16, size, 0);
+        assert_eq!(a.target, 4);
+        a.sample(1000, 0, 4, size);
+        assert_eq!(a.target, 8);
+        a.sample(1800, 0, 8, size);
+        assert_eq!(a.target, 16);
+        a.sample(1810, 0, 16, size);
+        assert_eq!(a.target, 8);
+        a.sample(1000, 128, 8, size);
+        assert_eq!(a.target, 1);
+    }
+    #[test]
+    fn recovery_is_selective_and_bounded() {
+        let reset = std::io::Error::from(std::io::ErrorKind::ConnectionReset).into();
+        assert_eq!(super::recovery_delay(&reset, 0), Some(15));
+        assert_eq!(super::recovery_delay(&reset, 7), Some(300));
+        assert_eq!(super::recovery_delay(&reset, 8), None);
+        assert_eq!(
+            super::recovery_delay(&anyhow::anyhow!("SHA-256 mismatch"), 0),
+            None
+        );
+    }
     use super::*;
     #[test]
     fn rejects_impossible_and_overflowing_ranges() {

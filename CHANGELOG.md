@@ -2,6 +2,19 @@
 
 Internet Aura Manager by Sidhant
 
+## 0.4.0
+
+- Install for the current Windows user with a Start menu shortcut, browser bridge and uninstaller. The portable ZIP remains available.
+- Installed copies check GitHub daily and apply verified updates on exit. The app refreshes extension files and the unpacked extension checks the local bridge for updates.
+- Watch the last minute of transfer speeds per file or across the queue. View current, average and peak rates.
+- Adjust parallel HTTP requests automatically as throughput changes. Free a queue slot during longer recovery waits and restore interrupted transfers on restart.
+- Keep downloads running in the tray. Use a floating widget to pause, resume, restore the window or drop a new link.
+- Review dropped links and optionally detect copied URLs. Windows can notify you when transfers finish or fail.
+
+### Moving from 0.3.0
+
+Exit the old version, run Setup, then reload the app-managed extension once in your browser. The installer is unsigned. The browser still controls installation and permissions. Clipboard monitoring starts off. Use **More actions → Exit** to quit completely.
+
 ## 0.3.0
 
 - Added a video button to Chrome and compatible desktop browsers. Open the menu to see available resolutions, video dimensions and frame rates.

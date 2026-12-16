@@ -34,10 +34,13 @@ jobs:
         run: ./build.ps1
       - name: Verify packages
         run: ./tests/packages.ps1
+      - name: Verify isolated installer and native hosts
+        run: node tests/setup.cjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Internet-Aura-Manager-win64
           path: |
+            dist/Internet-Aura-Manager-Setup.exe
             dist/Internet-Aura-Manager-win64.zip
             dist/Internet-Aura-Manager-source.zip
             dist/Aura-Chromium.zip

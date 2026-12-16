@@ -1,4 +1,22 @@
-# Internet Aura Manager 0.3.0 verification
+# Internet Aura Manager 0.4.0 verification
+
+Windows x64 · Sidhant · December 2026
+
+| Check | Observed result |
+| --- | --- |
+| Automated checks | 18 Rust tests and 7 extension tests passed. Formatting and Clippy passed with warnings treated as errors. |
+| Installer | In a separate data directory, installed, reinstalled, refreshed both browser folders and uninstalled. Checked native host paths, version response, executable bytes and preservation of existing data. The isolated run skips changes to Windows registration and Start menu shortcuts. |
+| Updates | Checked the live GitHub endpoint for an installed copy. Unit tests covered newer versions, wrong URLs, checksum mismatch and tampering with staged bytes. |
+| Chrome 158 | Loaded an unpacked test copy with Developer mode on, simulated a newer host version, observed the reload to 0.4.0 and checked that the popup connected to the registered host. Chrome disabled the unpacked copy when Developer mode was off. |
+| Windows desktop | Registered the tray, hid and restored the manager, confirmed continued transfers, and used the floating widget to pause, resume and add a link. Windows accepted a test notification. Visibility depends on Windows settings. |
+| Links and speed | Tested URL drops on both windows, per-file and aggregate graphs, and the review banner with synthetic input. Rust tests covered clipboard link filtering. No live clipboard contents were used. |
+| Recovery | The test server returned four 503 responses. Aura moved the transfer back into the queue, retried it automatically and saved the expected file. Paused jobs and older preferences survived restart tests. |
+| Acceleration | A 36 MiB range test reached eight parallel streams and matched every byte. All 19 [benchmark downloads](Speed.md) passed SHA-256 comparison. The HTTP suite also checked throttling, server changes, invalid ranges, duplicate names, bandwidth limits and verification failures. |
+| Additional protocols | FTP restart and resume, HLS resume and playback, unsupported playlists, ZIP extraction, offline page and site tests passed. |
+
+See the [README](../README.md#build-from-the-source-folder) for commands. Set `AURA_TEST_UPDATES=1` to include the live GitHub version check in the Windows test, and `AURA_TEST_NOTIFICATION=1` to ask Windows to display a test notification. Both checks are optional. The default test uses local transfer fixtures.
+
+## Earlier 0.3.0 verification
 
 Windows x64 · Sidhant · December 2026
 

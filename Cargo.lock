@@ -223,7 +223,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "aura"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -236,6 +236,7 @@ dependencies = [
  "reqwest",
  "rfd",
  "scraper",
+ "self-replace",
  "serde",
  "serde_json",
  "sha2",
@@ -2765,6 +2766,17 @@ dependencies = [
  "precomputed-hash",
  "servo_arc 0.4.3",
  "smallvec",
+]
+
+[[package]]
+name = "self-replace"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
+dependencies = [
+ "fastrand",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

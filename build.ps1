@@ -1,3 +1,4 @@
+param([string]$OutputDirectory = 'dist')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Export-AuraArchive([string]$ArchivePath, [string[]]$Entries, [string]$BasePath) {
@@ -16,10 +17,12 @@ Push-Location $PSScriptRoot
 try {
     & cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed.' }
-    $output = Join-Path $PSScriptRoot 'dist'
+    $output = Join-Path $PSScriptRoot $OutputDirectory
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     $app = Join-Path $output 'Internet Aura Manager.exe'
     Copy-Item -LiteralPath '.\target\release\aura.exe' -Destination $app -Force
+    $installer = Join-Path $output 'Internet-Aura-Manager-Setup.exe'
+    Copy-Item -LiteralPath $app -Destination $installer -Force
     $export = Start-Process -FilePath $app -ArgumentList '--export-extensions' -WindowStyle Hidden -Wait -PassThru
     if ($export.ExitCode -ne 0) { throw 'Could not export browser extensions.' }
 
@@ -31,7 +34,7 @@ try {
     }
 
     Copy-Item -LiteralPath '.\README.md', '.\ui\LICENSE-lucide.txt', '.\Install-VideoTools.ps1', '.\CHANGELOG.md' -Destination $output -Force
-    $guide = @('docs/light.png','docs/dark.png','docs/extension.png','docs/quality-menu.png','docs/Speed.md','docs/speed-results.json','docs/Testing.md','docs/Logo.md','docs/REA.md','docs/Release.md','extension/icon.png','ui/LICENSE-lucide.txt')
+    $guide = @('docs/light.png','docs/dark.png','docs/monitor.png','docs/widget.png','docs/extension.png','docs/quality-menu.png','docs/Speed.md','docs/speed-results.json','docs/Testing.md','docs/Logo.md','docs/REA.md','docs/Release.md','extension/icon.png','ui/LICENSE-lucide.txt')
     $portable = @('Internet Aura Manager.exe','README.md','LICENSE-lucide.txt','Aura-Chromium.zip','Aura-Firefox.zip','Install-VideoTools.ps1','CHANGELOG.md')
     Export-AuraArchive "$output\Internet-Aura-Manager-win64.zip" $portable $output
     $archive = [IO.Compression.ZipFile]::Open("$output\Internet-Aura-Manager-win64.zip", [IO.Compression.ZipArchiveMode]::Update)
@@ -43,12 +46,12 @@ try {
 
     # Package this project alone, even inside a larger checkout.
     $source = @('.gitattributes','CONTRIBUTING.md','.github/workflows/release.yml','.github/ISSUE_TEMPLATE/feature.yml','tests/packages.ps1','.gitignore','.github/workflows/windows.yml','.github/ISSUE_TEMPLATE/bug.yml','README.md','CHANGELOG.md','Cargo.toml','Cargo.lock','build.rs','build.ps1','Install-VideoTools.ps1') + $guide
-    $source += @('ui/app.js','ui/aura.ico','ui/index.html','ui/empty.svg','ui/icons.svg','ui/logo.png','ui/style.css')
+    $source += @('ui/widget.html','ui/app.js','ui/aura.ico','ui/index.html','ui/empty.svg','ui/icons.svg','ui/logo.png','ui/style.css')
     $source += $assets | Where-Object { $_ -ne 'icon.png' } | ForEach-Object { "extension/$_" }
     $source += Get-ChildItem -LiteralPath src -File -Filter '*.rs' | ForEach-Object { "src/$($_.Name)" }
     $source += Get-ChildItem -LiteralPath tests -File -Filter '*.cjs' | ForEach-Object { "tests/$($_.Name)" }
     Export-AuraArchive "$output\Internet-Aura-Manager-source.zip" $source $PSScriptRoot
-    $releaseFiles = @("$output\Internet-Aura-Manager-win64.zip", "$output\Internet-Aura-Manager-source.zip", "$output\Aura-Chromium.zip", "$output\Aura-Firefox.zip")
+    $releaseFiles = @($installer, "$output\Internet-Aura-Manager-win64.zip", "$output\Internet-Aura-Manager-source.zip", "$output\Aura-Chromium.zip", "$output\Aura-Firefox.zip")
     Get-FileHash -LiteralPath $releaseFiles -Algorithm SHA256 | ForEach-Object {
         $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path)
     } | Set-Content -LiteralPath "$output\SHA256SUMS.txt" -Encoding ascii

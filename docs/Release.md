@@ -1,17 +1,22 @@
-**Internet Aura Manager for Windows x64** · by Sidhant
+**Internet Aura Manager v0.4.0 for Windows x64** · by Sidhant
 
-[Download the Windows ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.3.0/Internet-Aura-Manager-win64.zip) · [SHA-256 checksums](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.3.0/SHA256SUMS.txt) · [Setup guide](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.3.0/README.md#start-here)
+[Download Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/Internet-Aura-Manager-Setup.exe) · [Portable ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/Internet-Aura-Manager-win64.zip) · [SHA-256 checksums](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/SHA256SUMS.txt)
 
-Queue a batch of links, resume interrupted downloads on supported servers and save public videos from your browser. This first public release includes light and dark themes, scheduling, speed limits and SHA-256 verification.
+Close the window and let downloads continue in the tray. Follow progress in a floating widget, drag links onto **Add link**, and get a Windows notification when a file finishes or fails.
 
-![Internet Aura Manager showing an example download queue](https://raw.githubusercontent.com/SidXPma/Internet-Aura-manager/v0.3.0/docs/dark.png)
+![Floating progress widget with an example transfer](https://raw.githubusercontent.com/SidXPma/Internet-Aura-manager/v0.4.0/docs/widget.png)
 
-### Get started
+### What's new
 
-1. Download **Internet-Aura-Manager-win64.zip**, check its SHA-256 and extract the archive. This build is unsigned and requires Windows x64 and WebView2.
-2. Open **Internet Aura Manager.exe** and paste a link. For browser integration, open **Browser extension** in the app and follow the setup instructions.
-3. To save a video page, install Node.js LTS and run the optional **Install-VideoTools.ps1** from the extracted folder. Select **Check quality** for available resolutions or use **Best available**.
+- **Windows Setup** installs for your account and registers the browser bridge. Installed copies check for app and extension updates daily and apply verified files on exit.
+- **Adaptive acceleration** adjusts parallel requests as throughput changes. **Automatic recovery** retries interrupted transfers while leaving room for other files.
+- **Live speed graphs** show current, average and peak speeds over the last minute. Click the speed in the footer or select an active download.
+- **Clipboard detection** offers copied links for review. Enable it under **Settings → Desktop** if you want it.
 
-The browser extensions are included in the Windows ZIP. Firefox uses a temporary unsigned add-on. Video support varies by site. Live streams, DRM and sign-in-only pages are unsupported.
+### Install or upgrade
 
-[Changes and limitations](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.3.0/CHANGELOG.md) · [Report a bug](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=bug.yml)
+1. Quit any earlier version, verify the installer against the checksums and run Setup. The Windows app is unsigned and requires WebView2. Existing queue entries and settings carry over.
+2. [Load the extension](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/README.md#connect-a-browser) from the app's browser folder. Keep Developer mode enabled in Chrome. If upgrading from v0.3.0, click Reload in your browser once. Firefox uses a temporary unsigned add-on.
+3. Use **More actions → Exit** or the tray menu to quit fully. The portable ZIP includes the optional video tools installation script. Public video support depends on the site.
+
+[Setup guide](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/README.md#start-here) · [Test results](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/docs/Testing.md) · [Report a bug](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=bug.yml)

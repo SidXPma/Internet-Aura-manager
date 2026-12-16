@@ -21,12 +21,20 @@ pub fn now() -> u64 {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
 pub struct Settings {
     pub folder: PathBuf,
     pub parallel: usize,
     pub connections: usize,
     pub limit: u32, // KiB/s shared by the entire queue, zero means unlimited
     pub dark: bool,
+    pub adaptive: bool,
+    pub recovery: bool,
+    pub background: bool,
+    pub widget: bool,
+    pub clipboard: bool,
+    pub notifications: bool,
+    pub updates: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +47,13 @@ impl Default for Settings {
             connections: 8,
             limit: 0,
             dark: false,
+            adaptive: true,
+            recovery: true,
+            background: true,
+            widget: false,
+            clipboard: false,
+            notifications: true,
+            updates: true,
         }
     }
 }
@@ -111,6 +126,8 @@ pub struct Job {
     pub created: u64,
     pub scheduled: u64,
     pub finished: u64,
+    #[serde(default)]
+    pub recoveries: u32,
     pub status: Status,
     pub error: String,
     pub total: Option<u64>,
@@ -305,6 +322,7 @@ impl Add {
                     created: now(),
                     scheduled: self.scheduled,
                     finished: 0,
+                    recoveries: 0,
                     status: Status::Queued,
                     error: String::new(),
                     total: None,
@@ -378,7 +396,11 @@ impl State {
             );
             parse_url(&j.url)?;
             if j.status == Status::Downloading {
-                j.status = Status::Queued;
+                j.status = if state.settings.recovery {
+                    Status::Queued
+                } else {
+                    Status::Paused
+                };
             }
         }
         Ok(state)
@@ -431,5 +453,20 @@ mod tests {
         let restored = State::load(folder.path()).unwrap();
         assert_eq!(restored.jobs[0].status, Status::Queued);
         assert_eq!(restored.jobs[1].status, Status::Paused);
+        let mut paused = state;
+        paused.settings.recovery = false;
+        paused.save(folder.path()).unwrap();
+        let restored = State::load(folder.path()).unwrap();
+        assert_eq!(restored.jobs[0].status, Status::Paused);
+    }
+
+    #[test]
+    fn migrate_older_preferences_without_turning_on_clipboard() {
+        let prefs: Settings =
+            serde_json::from_str(r#"{"parallel":2,"connections":5,"limit":50,"dark":true}"#)
+                .unwrap();
+        assert_eq!((prefs.parallel, prefs.connections, prefs.limit), (2, 5, 50));
+        assert!(prefs.dark && prefs.recovery && prefs.adaptive);
+        assert!(!prefs.clipboard && !prefs.widget);
     }
 }

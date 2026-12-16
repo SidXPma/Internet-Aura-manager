@@ -44,6 +44,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Internet Aura Manager $GITHUB_REF_NAME for Windows" \
             --notes-file docs/Release.md \
+            dist/Internet-Aura-Manager-Setup.exe \
             dist/Internet-Aura-Manager-win64.zip dist/SHA256SUMS.txt \
             dist/Aura-Chromium.zip dist/Aura-Firefox.zip \
             dist/Internet-Aura-Manager-source.zip

@@ -917,3 +917,120 @@ dd {
     transition: none !important;
   }
 }
+#widget[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+#addLink.over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 4px;
+}
+#clipboardBanner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 var(--pad) 10px;
+  padding: 5px 8px 5px 14px;
+  background: var(--tint);
+  color: var(--accent);
+  border-radius: 10px;
+  font-size: 13px;
+}
+#clipboardBanner button {
+  color: inherit;
+  font-size: 13px;
+  height: 30px;
+}
+.chart {
+  padding: 17px 17px 10px;
+  border-radius: 14px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--accent);
+  margin: 14px 0 7px;
+}
+.stats,
+.ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--sub);
+  font-size: 12px;
+  gap: 8px;
+}
+.stats span {
+  flex: 1;
+}
+.stats strong {
+  display: block;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 610;
+  margin-top: 4px;
+}
+.stats span:first-child strong {
+  color: var(--accent);
+}
+.ticks {
+  color: var(--dim);
+  font-size: 11px;
+}
+.tabs {
+  display: flex;
+  gap: 4px;
+  background: var(--field);
+  border-radius: 11px;
+  padding: 4px;
+}
+.tabs button {
+  color: var(--sub);
+  flex: 1;
+  font-size: 13px;
+  height: 32px;
+}
+.tabs [aria-pressed="true"] {
+  background: var(--canvas);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+}
+.preferences {
+  display: grid;
+  gap: 14px;
+}
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.choice small {
+  display: block;
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--sub);
+  margin-top: 3px;
+}
+.choice input {
+  appearance: auto;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  margin: 2px 0 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+.preferences p:empty {
+  display: none;
+}
+#form:has(.preferences) .actions {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
