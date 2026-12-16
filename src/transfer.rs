@@ -1,15 +1,18 @@
 use crate::model::*;
 use anyhow::{Context, Result, bail, ensure};
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{
+    StreamExt,
+    stream::{self, FuturesUnordered},
+};
 use reqwest::{Client, Response, StatusCode, header::*};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -53,15 +56,115 @@ impl Limiter {
 
 #[derive(Clone)]
 pub struct Transfer {
-    pub client: Client,
+    pub clients: Arc<HttpClients>,
     pub job: Shared,
     pub connections: usize,
     pub adaptive: bool,
     pub limiter: Arc<Limiter>,
+    pub job_limiter: Arc<Limiter>,
+    pub allocation: Arc<crate::performance::Connections>,
+    pub low_memory: bool,
 }
 
+pub struct HttpClients {
+    direct: Client,
+    scoped: Mutex<VecDeque<(reqwest::Url, Client)>>,
+}
+impl HttpClients {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            direct: Self::builder()
+                .redirect(reqwest::redirect::Policy::limited(10))
+                .build()?,
+            scoped: Mutex::new(VecDeque::new()),
+        })
+    }
+    fn builder() -> reqwest::ClientBuilder {
+        Client::builder()
+            .user_agent(concat!("InternetAuraManager/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(35))
+            .pool_idle_timeout(Duration::from_secs(45))
+            .pool_max_idle_per_host(2)
+    }
+    fn scoped(&self, base: &reqwest::Url) -> Result<Client> {
+        let origin = base.origin();
+        let key = reqwest::Url::parse(&origin.ascii_serialization())?;
+        let mut cache = self.scoped.lock().unwrap();
+        if let Some(index) = cache.iter().position(|(known, _)| *known == key) {
+            let item = cache.remove(index).unwrap();
+            let client = item.1.clone();
+            cache.push_front(item);
+            return Ok(client);
+        }
+        let client = Self::builder()
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                let url = attempt.url();
+                if attempt.previous().len() < 8
+                    && url.origin() == origin
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()?;
+        cache.push_front((key, client.clone()));
+        if cache.len() > 8 {
+            cache.pop_back();
+        }
+        Ok(client)
+    }
+}
 fn header(h: &HeaderMap, k: HeaderName) -> Option<&str> {
     h.get(k)?.to_str().ok()
+}
+
+struct Source {
+    url: String,
+    tag: String,
+    blocked: Mutex<Option<Instant>>,
+}
+impl Source {
+    fn new(url: String, tag: String) -> Self {
+        Self {
+            url,
+            tag,
+            blocked: Mutex::default(),
+        }
+    }
+    fn wait(&self) -> Duration {
+        self.blocked
+            .lock()
+            .unwrap()
+            .map_or(Duration::ZERO, |until| {
+                until.saturating_duration_since(Instant::now())
+            })
+    }
+    fn cooldown(&self, error: &anyhow::Error) {
+        let wait = error
+            .downcast_ref::<ServerBusy>()
+            .map_or(Duration::from_secs(5), |busy| {
+                busy.delay.max(Duration::from_secs(5))
+            });
+        // An extreme Retry-After makes this source ineligible for this attempt.
+        let until = Instant::now() + wait.min(Duration::from_secs(7200));
+        let mut blocked = self.blocked.lock().unwrap();
+        *blocked = Some(blocked.map_or(until, |old| old.max(until)));
+    }
+}
+
+fn ranged(response: &Response) -> Option<(u64, String)> {
+    if response.status() != StatusCode::PARTIAL_CONTENT || !identity(response) {
+        return None;
+    }
+    let (start, end, size) = byte_range(response.headers())?;
+    if start != 0 || end != 1 || size == 0 {
+        return None;
+    }
+    Some((size, validator(response.headers())?))
 }
 
 fn validator(h: &HeaderMap) -> Option<String> {
@@ -184,6 +287,7 @@ pub(crate) fn transient(err: &anyhow::Error) -> bool {
         e.is_timeout()
             || e.is_connect()
             || e.is_body()
+            || e.is_decode()
             || e.status()
                 .is_some_and(|s| s.is_server_error() || matches!(s.as_u16(), 408 | 429))
     }) || err.downcast_ref::<std::io::Error>().is_some_and(|e| {
@@ -275,26 +379,26 @@ impl Adaptive {
     }
 }
 impl Transfer {
-    // Derived requests for a playlist or offline archive stay on the selected origin.
-    pub(crate) fn scoped_client(base: &reqwest::Url) -> Result<Client> {
-        let origin = base.origin();
-        Ok(Client::builder()
-            .user_agent(concat!("InternetAuraManager/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(35))
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                let url = attempt.url();
-                if attempt.previous().len() < 8
-                    && url.origin() == origin
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
-            .build()?)
+    pub(crate) fn scoped_client(&self, base: &reqwest::Url) -> Result<Client> {
+        self.clients.scoped(base)
+    }
+    pub(crate) fn connection_limit(&self) -> usize {
+        self.connections.min(self.allocation.per_job())
+    }
+    pub(crate) fn rate(&self) -> u32 {
+        let a = self.limiter.limit.load(Ordering::Relaxed);
+        let b = self.job_limiter.limit.load(Ordering::Relaxed);
+        if a == 0 || b == 0 { a.max(b) } else { a.min(b) }
+    }
+    pub(crate) async fn allow(&self, count: usize) -> usize {
+        let rate = self.rate();
+        let count = if rate == 0 {
+            count
+        } else {
+            count.min((rate as usize * 1024 / 25).clamp(1, 65536))
+        };
+        let count = self.job_limiter.allow(count).await;
+        self.limiter.allow(count).await
     }
 
     pub(crate) async fn bounded(&self, mut response: Response, max: usize) -> Result<Vec<u8>> {
@@ -320,7 +424,7 @@ impl Transfer {
             );
             let mut offset = 0;
             while offset < buf.len() {
-                offset += self.limiter.allow(buf.len() - offset).await;
+                offset += self.allow(buf.len() - offset).await;
             }
             bytes.extend_from_slice(&buf);
         }
@@ -420,9 +524,14 @@ impl Transfer {
     }
 
     async fn attempt(&self) -> Result<()> {
-        let (url, kind) = {
+        let (url, kind, mirrors, expected) = {
             let j = self.job.lock().unwrap();
-            (j.url.clone(), j.kind)
+            (
+                j.url.clone(),
+                j.kind,
+                j.transfer.mirrors.clone(),
+                j.expected.clone(),
+            )
         };
         match kind {
             Kind::Video | Kind::Youtube => return self.youtube(parse_url(&url)?).await,
@@ -433,20 +542,27 @@ impl Transfer {
             Kind::File if url.starts_with("ftp:") => return self.ftp(parse_url(&url)?).await,
             Kind::File => {}
         }
-        let request = || self.client.get(&url).header(ACCEPT_ENCODING, "identity");
+        let request = || {
+            self.clients
+                .direct
+                .get(&url)
+                .header(ACCEPT_ENCODING, "identity")
+        };
+        if !mirrors.is_empty() {
+            return self.mirrored(&url, mirrors, &expected).await;
+        }
         let probe = request().header(RANGE, "bytes=0-0").send().await?;
         if probe.status() == StatusCode::OK {
             return self.single(probe).await;
         }
-        if probe.status() == StatusCode::PARTIAL_CONTENT
-            && identity(&probe)
-            && let Some((0, 1, size)) = byte_range(probe.headers())
-            && size > 0
-            && let Some(tag) = validator(probe.headers())
-        {
-            self.prepare(&probe, Some(size), Some(&tag))?;
-            drop(probe);
-            match self.parallel(&url, size, &tag).await {
+        if let Some((size, tag)) = ranged(&probe) {
+            self.prepare(probe.headers(), Some(size), Some(&tag))?;
+            // Consume only the advertised one-byte probe before reusing its connection.
+            if probe.content_length() == Some(1) {
+                let _ = probe.bytes().await;
+            }
+            let sources = [Source::new(url.clone(), tag)];
+            match self.parallel(&sources, size).await {
                 Err(e) if e.is::<UnsupportedRange>() => {}
                 result => return result,
             }
@@ -457,10 +573,111 @@ impl Transfer {
         self.single(request().send().await?).await
     }
 
-    fn prepare(&self, r: &Response, total: Option<u64>, tag: Option<&str>) -> Result<()> {
+    async fn mirrored(&self, primary: &str, mirrors: Vec<String>, expected: &str) -> Result<()> {
+        let mut urls = vec![primary.to_owned()];
+        for mirror in mirrors {
+            let url: String = parse_url(&mirror)?.into();
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+        let mut probes = stream::iter(urls.iter().cloned())
+            .map(|url| async move {
+                let started = Instant::now();
+                let response = self
+                    .clients
+                    .direct
+                    .get(&url)
+                    .header(ACCEPT_ENCODING, "identity")
+                    .header(RANGE, "bytes=0-0")
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await;
+                (url, response, started.elapsed())
+            })
+            .buffer_unordered(self.connection_limit().min(4));
+        let mut candidates = Vec::new();
+        let mut singles = Vec::new();
+        let mut error = None;
+        while let Some((url, response, latency)) = probes.next().await {
+            match response {
+                Ok(response) if ranged(&response).is_some() => {
+                    let (size, tag) = ranged(&response).unwrap();
+                    let headers = response.headers().clone();
+                    if response.content_length() == Some(1) {
+                        let _ = response.bytes().await;
+                    }
+                    candidates.push((latency, size, Source::new(url, tag), headers));
+                }
+                Ok(response) if response.status() == StatusCode::OK && identity(&response) => {
+                    singles.push((latency, url));
+                }
+                Ok(response) => {
+                    if let Err(failure) = check_status(response) {
+                        error = Some(failure);
+                    }
+                }
+                Err(failure) => error = Some(failure.into()),
+            }
+        }
+        candidates.sort_by_key(|candidate| candidate.0);
+        if let Some(first) = candidates.first() {
+            let size = candidates
+                .iter()
+                .find(|v| v.2.url == primary)
+                .unwrap_or(first)
+                .1;
+            let headers = candidates
+                .iter()
+                .find(|v| v.2.url == primary)
+                .unwrap_or(first)
+                .3
+                .clone();
+            let sources: Vec<_> = candidates
+                .into_iter()
+                .filter_map(|(_, n, source, _)| (n == size).then_some(source))
+                .collect();
+            self.prepare(&headers, Some(size), Some(&format!("sha256:{expected}")))?;
+            self.job.lock().unwrap().summary = format!(
+                "Using {} compatible source{}",
+                sources.len(),
+                if sources.len() == 1 { "" } else { "s" }
+            );
+            match self.parallel(&sources, size).await {
+                Err(e) if !singles.is_empty() && (transient(&e) || e.is::<ServerBusy>()) => {
+                    error = Some(e);
+                }
+                Err(e) if e.is::<UnsupportedRange>() => {
+                    singles.extend(sources.into_iter().map(|s| (Duration::ZERO, s.url)));
+                    error = Some(e);
+                }
+                result => return result,
+            }
+        }
+        singles.sort_by_key(|v| v.0);
+        for (_, url) in singles {
+            let result = self
+                .clients
+                .direct
+                .get(url)
+                .header(ACCEPT_ENCODING, "identity")
+                .send()
+                .await;
+            match result {
+                Ok(response) => match self.single(response).await {
+                    Ok(()) => return Ok(()),
+                    Err(failure) => error = Some(failure),
+                },
+                Err(failure) => error = Some(failure.into()),
+            }
+        }
+        Err(error.unwrap_or_else(|| anyhow::anyhow!("No mirror returned a usable HTTP file.")))
+    }
+
+    fn prepare(&self, headers: &HeaderMap, total: Option<u64>, tag: Option<&str>) -> Result<()> {
         let mut j = self.job.lock().unwrap();
         if !j.custom_name
-            && let Some(name) = filename(r.headers())
+            && let Some(name) = filename(headers)
         {
             j.name = name;
         }
@@ -475,6 +692,9 @@ impl Transfer {
             ensure!(meta.is_file(), "Unexpected partial file type");
             fs::remove_file(&path)?;
         }
+        if let Some(bytes) = total {
+            crate::performance::check_space(&j.folder, bytes)?;
+        }
         j.parts.clear();
         j.total = total;
         j.validator = tag.map(str::to_owned);
@@ -485,8 +705,7 @@ impl Transfer {
         if let Some(n) = total
             && tag.is_some()
         {
-            file.set_len(n)
-                .context("Could not reserve space for the file")?;
+            crate::performance::reserve(&file, n)?;
             j.parts.push(Segment {
                 start: 0,
                 next: 0,
@@ -504,7 +723,7 @@ impl Transfer {
             r.status()
         );
         let total = r.content_length();
-        self.prepare(&r, total, None)?;
+        self.prepare(r.headers(), total, None)?;
         let path = {
             let mut j = self.job.lock().unwrap();
             j.active = 1;
@@ -515,7 +734,7 @@ impl Transfer {
         while let Some(buf) = r.chunk().await? {
             let mut data = &buf[..];
             while !data.is_empty() {
-                let n = self.limiter.allow(data.len()).await;
+                let n = self.allow(data.len()).await;
                 pos += n as u64;
                 ensure!(
                     total.is_none_or(|len| pos <= len),
@@ -533,16 +752,19 @@ impl Transfer {
         Ok(())
     }
 
-    async fn parallel(&self, url: &str, size: u64, tag: &str) -> Result<()> {
+    async fn parallel(&self, sources: &[Source], size: u64) -> Result<()> {
         let mut busy = HashSet::new();
+        let mut next_source = 0;
         let mut workers = FuturesUnordered::new();
         let mut stops = std::collections::BTreeMap::new();
         let mut last = self.job.lock().unwrap().done;
-        let limit = || self.limiter.limit.load(Ordering::Relaxed);
+        let limit = || self.rate();
         let mut adaptive = Adaptive::new(self.connections, size.saturating_sub(last), limit());
-        if !self.adaptive {
-            adaptive.target = self.connections;
-        }
+        adaptive.target = if self.adaptive {
+            adaptive.target.min(self.connection_limit())
+        } else {
+            self.connection_limit()
+        };
         let mut tick = tokio::time::interval(Duration::from_millis(650));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tick.tick().await;
@@ -557,11 +779,13 @@ impl Transfer {
                     let stop = CancellationToken::new();
                     stops.insert(i, stop.clone());
                     busy.insert(i);
+                    let first = next_source;
+                    next_source = (next_source + 1) % sources.len();
                     workers.push(async move {
                         tokio::select! {
                             biased;
                             _=stop.cancelled()=>Ok(i),
-                            result=self.segment(url,size,tag,i)=>result
+                            result=self.download_segment(sources,first,size,i)=>result
                         }
                     });
                 }
@@ -572,12 +796,15 @@ impl Transfer {
                     Some(result)=>{let i=result?;busy.remove(&i);stops.remove(&i);}
                     None=>return Ok(())
                 },
-                _=tick.tick(),if self.adaptive=>{
+                _=tick.tick()=>{
                     let done=self.job.lock().unwrap().done;
                     let speed=(done.saturating_sub(last) as f64 / sampled.elapsed().as_secs_f64()) as u64;
                     sampled=std::time::Instant::now();
                     last=done;
-                    adaptive.sample(speed,limit(),busy.len(),size.saturating_sub(done));
+                    adaptive.ceiling=self.connection_limit();
+                    if self.adaptive{
+                        adaptive.sample(speed,limit(),busy.len(),size.saturating_sub(done));
+                    }else{adaptive.target=adaptive.ceiling;}
                     // A retired worker leaves an exact checkpoint for the next claim.
                     for token in stops.values().skip(adaptive.target){ token.cancel(); }
                 }
@@ -585,13 +812,49 @@ impl Transfer {
         }
     }
 
+    async fn download_segment(
+        &self,
+        sources: &[Source],
+        first: usize,
+        size: u64,
+        index: usize,
+    ) -> Result<usize> {
+        if let [source] = sources {
+            return self.segment(&source.url, size, &source.tag, index).await;
+        }
+        let mut error = None;
+        for i in 0..sources.len() {
+            let source = &sources[(first + i) % sources.len()];
+            if !source.wait().is_zero() {
+                continue;
+            }
+            match self.segment(&source.url, size, &source.tag, index).await {
+                Ok(index) => return Ok(index),
+                Err(e) if e.is::<UnsupportedRange>() || e.is::<ServerBusy>() || transient(&e) => {
+                    source.cooldown(&e);
+                    error = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let delay = sources.iter().map(Source::wait).min().unwrap_or_default();
+        Err(ServerBusy {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            delay,
+        }
+        .into())
+    }
     async fn segment(&self, url: &str, size: u64, tag: &str, i: usize) -> Result<usize> {
         let (mut pos, end, path) = {
             let j = self.job.lock().unwrap();
             (j.parts[i].next, j.parts[i].end, j.partial())
         };
         let mut r = self
-            .client
+            .clients
+            .direct
             .get(url)
             .header(ACCEPT_ENCODING, "identity")
             .header(RANGE, format!("bytes={pos}-{}", end - 1))
@@ -614,7 +877,7 @@ impl Transfer {
         while let Some(buf) = r.chunk().await? {
             let mut data = &buf[..];
             while !data.is_empty() {
-                let allowed = self.limiter.allow(data.len()).await;
+                let allowed = self.allow(data.len()).await;
                 let mut j = self.job.lock().unwrap();
                 let left = j.parts[i].end - pos;
                 let n = left.min(allowed as u64) as usize;
@@ -644,7 +907,14 @@ impl Transfer {
             f.sync_all()?;
             ensure!(f.metadata()?.len() == size, "File length mismatch");
             if !expected.is_empty() {
-                let mut buf = vec![0; 1024 * 1024];
+                let mut buf = vec![
+                    0;
+                    if self.low_memory {
+                        64 * 1024
+                    } else {
+                        1024 * 1024
+                    }
+                ];
                 let mut hash = Sha256::new();
                 loop {
                     let n = f.read(&mut buf)?;

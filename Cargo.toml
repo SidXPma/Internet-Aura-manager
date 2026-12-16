@@ -23,8 +23,8 @@ sha2 = "0.10"
 self-replace = "1.5"
 tao = "0.34"
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "io-util", "process"] }
-windows-sys = {version = "0.61", features = ["Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_Security","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_DataExchange","Win32_System_Memory","Win32_System_LibraryLoader","Win32_Graphics_Gdi"]}
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "time", "macros", "sync", "net", "io-util", "process"] }
+windows-sys = {version = "0.61", features = ["Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_Security","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_DataExchange","Win32_System_Memory","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_Power","Win32_Storage_FileSystem"]}
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 winreg = "0.55"

@@ -33,6 +33,8 @@
 
 ## Start here
 
+The Video & Media and Performance batches are available in source builds from `main`. The installer linked here is the latest published release.
+
 Download [Windows Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-Setup.exe) and [SHA256SUMS.txt](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/SHA256SUMS.txt) from the same [release](https://github.com/SidXPma/Internet-Aura-manager/releases). The installer and portable app are unsigned. Both need Windows x64 and Microsoft Edge WebView2. If you use v0.3.0, exit the old version and run Setup once. Your saved queue and settings carry over.
 
 <details>
@@ -79,9 +81,12 @@ To uninstall, use **Exit**, open Windows **Installed apps**, select Internet Aur
 ## Video downloads
 
 1. For public video pages, install [Node.js LTS](https://nodejs.org/) in the default Windows location. Run `./Install-VideoTools.ps1` in PowerShell from the extracted [portable ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-win64.zip) or [source folder](Install-VideoTools.ps1). It downloads [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) and [FFmpeg with FFprobe](https://www.gyan.dev/ffmpeg/builds/), checks each download against its publisher's SHA-256 and installs the tools under `%LOCALAPPDATA%\Internet Aura Manager\Tools`. Run the script again to update them. These tools are distributed separately under their own licenses.
-2. Paste a YouTube watch link, Short or youtu.be URL. For another supported public site choose **Video page · MP4**. Select **Check quality** to load the available resolutions and frame rates for a single URL. **Best available** has no fixed resolution cap. Lower settings express a preference if the site changes its streams.
-3. With the extension loaded, refresh the video page. Click **Download this video** over the player or use **Download video** in the toolbar. The on-page menu loads the available resolutions for the current video. The toolbar also offers **Check quality**. A direct media file uses its source format.
-4. Aura checks for video and audio tracks before a video-page job is marked complete. Some high-resolution files require a player that supports AV1, VP9 or other codecs. Allow temporary space for the separate tracks and final file. Paused video-page jobs restart on resume. For these jobs the bandwidth setting is applied per video at the start of the transfer.
+2. Paste a public video page and choose **Video or audio page**. Use **Check quality** to see resolutions, frame rates, HDR and approximate transfer sizes where the source reports enough information. **Best available** has no fixed resolution cap. In Auto mode, Aura recognizes YouTube videos and direct DASH manifests. Use **Original file** to save a DASH manifest itself.
+3. Open **Video and audio options** to choose MP4, MKV, WebM, MP3, FLAC, WAV or AAC (.m4a). Enter language codes for audio and subtitles. MP4 and MKV can keep multiple audio tracks and embed subtitles. Separate captions, metadata and thumbnails are included in a ZIP with the media when requested.
+4. Enter the start and end in seconds for a clip. Clip support and cut accuracy depend on the source and its keyframes. For a public HLS broadcast, set a **Live recording length** from 5 to 14,400 seconds. Aura records up to that duration from the live stream. Clip, audio-language and caption options depend on the recording mode.
+5. Paste a public YouTube playlist or channel and click **Load YouTube playlist or channel**. Review up to 100 entries, clear any selections you do not want, and click **Use selected links** to queue the videos individually.
+6. Select a completed media file and click **Preview**. Playback depends on the installed WebView2 codecs. For ZIPs, extract the media first.
+7. With the browser extension loaded, refresh the video page. Use **Download this video** or the quality check in the toolbar. For advanced media options, use the desktop Add dialog.
 
 <p align="center">
   <img src="docs/quality-menu.png" width="248" alt="YouTube resolution picker from 144p to 1080p">
@@ -89,7 +94,7 @@ To uninstall, use **Exit**, open Windows **Installed apps**, select Internet Aur
   <img src="docs/extension.png" width="320" alt="Connected browser popup with download controls">
 </p>
 
-Use the feature for media you have permission to download. Availability depends on the site, region and video. Live, private, sign-in-only and DRM-protected content are unsupported. An old YouTube download saved as a web page can be retried with **Download again**.
+Use the feature for media you have permission to download. Availability depends on the site, region and video. Private, sign-in-only and DRM-protected content are unsupported. Live recording currently requires an accessible HLS stream with video and audio in one rendition. An old YouTube download saved as a web page can be retried with **Download again**.
 
 ## Connect a browser
 
@@ -117,6 +122,14 @@ In **Add download**, choose a format in **Save as**.
 - **Offline page** and **Offline site** produce a ZIP. Extract it and open **index.html**. A site copy follows up to two levels of same-origin links, up to 20 pages. It rewrites saved links and includes up to 150 PNG, JPEG, WebP and GIF images, subject to a 100 MiB input budget. The reading layout omits scripts, interactive controls and original styling. Some links still point online. Pages requiring JavaScript, authentication or a redirect to another origin may be incomplete. Use the final public page address. Offline jobs restart on resume. The browser popup also offers **Offline ZIP**.
 - For public **FTP**, paste an `ftp://` file link into the desktop app. It uses anonymous, unencrypted passive FTP, one data stream, and resumes when the server supports size, modification time and restart offsets. Prefer HTTPS when available. FTP passwords, private accounts, FTPS, SFTP and directory listings are unsupported.
 
+## Transfer performance
+
+- Open **Transfer settings** when adding a download to set its queue priority and speed limit in KiB/s. You can change both from an existing row. A high-priority job gets the next available slot ahead of lower-priority waiting jobs. Active transfers are left running. The native engine applies per-file and shared limits together. External video tools receive the lower limit when they start.
+- Add alternate HTTP or HTTPS URLs for the same file and enter its published SHA-256. Aura probes them, prefers the fastest compatible response for a single connection and distributes ranges across compatible sources when several connections are available. Each source has its own range validator. Aura discards an unavailable source during the attempt and checks the entire file before publishing it. If the checksum fails, review the URLs and checksum before retrying.
+- **Settings → Performance** shows Windows network and power hints. On Wi-Fi, Aura can share up to 12 range connections across jobs instead of 16. The metered and battery-saver options use fewer connections and start one job at a time while active. These options limit parallel activity. A bandwidth limit is separate. Wi-Fi is detected from the Windows IPv4 route and can be obscured by a VPN or proxy. Metered detection uses the Windows connectivity cost API, available on Windows 10 version 2004 and later. [Microsoft documentation](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getnetworkconnectivityhint)
+- Low-memory mode limits simultaneous files, uses smaller checksum buffers and reads one HLS segment at a time for new jobs. The application reuses idle HTTP connections and keeps a bounded cache of clients for same-origin media and offline pages.
+- Aura preflights available disk space for known HTTP file sizes. Ranged downloads reserve their output before workers start where the destination supports allocation. Unknown-length files grow as data arrives.
+
 ## Transfer behavior and storage
 
 - The default queue runs three files at once with up to eight connections each. The maximum is eight files and sixteen connections per file. Extra connections only help if the server and network allow them.
@@ -143,12 +156,18 @@ $env:AURA_EXE = (Resolve-Path 'dist/Internet Aura Manager.exe').Path
 node tests/setup.cjs
 node tests/windows.cjs
 node tests/desktop.cjs
+node tests/media.cjs
+node tests/performance.cjs
 node tests/speed.cjs
 ```
 
-The desktop tests use local fixtures, separate app data directories under `.lab`, and a temporary WebView2 debugging port. They create test files and screenshots in that directory. The extension unit tests use mock browser events. To run the media, FTP and offline tests, use `node tests/protocols.cjs` with Python 3, FFmpeg and FFprobe available on PATH. The FFMPEG and FFPROBE environment variables can also point to those test tools.
+The media test uses the installed video tools to generate fixtures and verify the downloaded files. Set `AURA_TEST_YOUTUBE_COLLECTION` to a public YouTube playlist or channel URL to include the live collection test. The desktop tests use local fixtures, separate app data directories under `.lab`, and a temporary WebView2 debugging port. They create test files and screenshots in that directory. The extension unit tests use mock browser events. To run the media, FTP and offline tests, use `node tests/protocols.cjs` with Python 3, FFmpeg and FFprobe available on PATH. The FFMPEG and FFPROBE environment variables can also point to those test tools.
 
 With the Chrome bridge registered to a copy installed under `%LOCALAPPDATA%\Programs\Internet Aura Manager`, run `node tests/chrome-video.cjs` for the optional live Chrome test. It uses a temporary profile and downloads a public test video. See [test results](docs/Testing.md) and [release notes](CHANGELOG.md).
+
+## Roadmap
+
+See the [feature checklist](TODO.md) for the planned batches.
 
 ## Feedback
 

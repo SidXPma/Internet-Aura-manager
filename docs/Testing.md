@@ -1,4 +1,12 @@
-# Internet Aura Manager 0.4.0 verification
+# Internet Aura Manager verification
+
+## Batch 2 performance checks
+
+The [Windows performance test](../tests/performance.cjs) runs against local HTTP servers with independent validators. It makes a source drop a connection mid-range, checks that both sources are used and compares the saved bytes. It checks selection by response time and confirms a checksum mismatch keeps an inconsistent mirror's output from being published.
+
+The test also verifies disk preflight, queue priority, per-download bandwidth, connection reuse, live reallocation after pausing one of two transfers, and the download's settings dialog. Windows Wi-Fi, metered and power policy decisions have fixture coverage without changing the machine's network or power settings.
+
+## Internet Aura Manager 0.4.0 verification
 
 Windows x64 · Sidhant · December 2026
 

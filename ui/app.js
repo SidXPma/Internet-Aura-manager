@@ -60,9 +60,11 @@ let jobs = [],
   modal = "",
   selected = "",
   menuId = "",
-  toastTimer;
+  toastTimer,
+  environment = {};
 const job = (id) => jobs.find((j) => j.id === id);
 const matches = (j, k) => k === "all" || j.status === k || category(j.name) === k;
+const canPreview = (j) => j?.status === "complete" && /\.(mp4|mkv|webm|mp3|flac|wav|aac|m4a)$/i.test(j.name);
 const active = (j) => ["downloading", "queued"].includes(j.status);
 const fmtDate = (t) =>
   new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -72,6 +74,17 @@ function bytes(n) {
   if (n == null) return "Unknown size";
   const k = n ? Math.min(4, Math.max(0, Math.floor(Math.log(n) / Math.log(1024)))) : 0;
   return +(n / 1024 ** k).toFixed(k ? 2 : 0) + " " + ["B", "KB", "MB", "GB", "TB"][k];
+}
+function qualityLabel({ value, width, height, fps, hdr, bytes: estimate }) {
+  return [
+    value + "p",
+    width + " × " + height,
+    fps ? fps + " fps" : null,
+    hdr,
+    estimate ? "~" + bytes(estimate) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 function eta(j) {
   if (!j.speed || !j.total || j.status !== "downloading") return "—";
@@ -226,7 +239,7 @@ function file(j) {
     "</strong><small>" +
     size +
     (["youtube", "video"].includes(j.kind) && j.status === "complete"
-      ? " · " + esc(j.summary.match(/\d+ × \d+/)?.[0] || "MP4")
+      ? " · " + esc(j.summary.match(/\d+ × \d+/)?.[0] || j.name.split(".").at(-1).toUpperCase())
       : "") +
     "</small></div></div>"
   );
@@ -358,23 +371,111 @@ function folderField(label) {
     "</span></label>"
   );
 }
-function add(urls = "", kind = "", quality = 0) {
+
+function mediaFields() {
+  return (
+    '<details id="mediaOptions" hidden><summary>Video and audio options</summary>' +
+    '<div class="flex"><label>Output format<select id="mediaFormat">' +
+    '<option value="mp4">MP4 video</option><option value="mkv">MKV video</option><option value="webm">WebM video</option>' +
+    '<option value="mp3">MP3 audio</option><option value="flac">FLAC audio</option><option value="wav">WAV audio</option><option value="aac">AAC audio (.m4a)</option>' +
+    '</select></label><label>Audio languages<input id="audioLanguage" list="audioLanguages" placeholder="Default or en, es"></label></div>' +
+    '<datalist id="audioLanguages"></datalist><p id="audioHint" class="small" hidden></p>' +
+    '<label>Subtitle languages<input id="subtitleLanguages" placeholder="en, es, pt-BR"></label><p id="subtitleHint" class="small" hidden></p>' +
+    '<label class="choice"><input id="embedSubtitles" type="checkbox" checked><span>Embed subtitles in MP4 or MKV</span></label>' +
+    '<label class="choice"><input id="thumbnail" type="checkbox"><span>Save thumbnail</span></label>' +
+    '<label class="choice"><input id="metadata" type="checkbox"><span>Save title and metadata</span></label>' +
+    '<p class="small">Separate subtitles, thumbnails and metadata go into a ZIP with the media.</p>' +
+    '<div class="flex"><label>Clip from (seconds)<input id="clipStart" type="number" min="0" placeholder="0"></label>' +
+    '<label>Clip to (seconds)<input id="clipEnd" type="number" min="1" placeholder="Full video"></label></div>' +
+    '<label>Live recording length (seconds)<input id="liveSeconds" type="number" min="5" max="14400" placeholder="For public HLS live streams"></label>' +
+    '<p class="small">Clip timing depends on the site and source keyframes. Live recordings start at the current position in the broadcast.</p></details>'
+  );
+}
+function mediaSettings() {
+  const subtitles = $("subtitleLanguages")
+    .value.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const seconds = (id) => ($(id).value === "" ? null : Number($(id).value));
+  return {
+    format: $("mediaFormat").value,
+    subtitles: [...new Set(subtitles)],
+    embed: $("embedSubtitles").checked && subtitles.length > 0,
+    thumbnail: $("thumbnail").checked,
+    metadata: $("metadata").checked,
+    audioLanguage: $("audioLanguage").value.trim(),
+    start: seconds("clipStart"),
+    end: seconds("clipEnd"),
+    liveSeconds: seconds("liveSeconds"),
+  };
+}
+
+function transferControls(policy = {}) {
+  const choices = ["Normal", "High", "Low"]
+    .map((label) => {
+      const value = label.toLowerCase();
+      return (
+        '<option value="' +
+        value +
+        '" ' +
+        (value === policy.priority ? "selected" : "") +
+        ">" +
+        label +
+        "</option>"
+      );
+    })
+    .join("");
+  return (
+    '<div class="flex"><label>Queue priority<select id="jobPriority">' +
+    choices +
+    "</select></label>" +
+    '<label>Speed limit (KiB/s)<input id="jobBandwidth" type="number" min="0" max="1000000" value="' +
+    esc(policy.bandwidth ?? 0) +
+    '"></label></div><p class="small">Use 0 to share the queue limit. Media-page limits apply when the media job starts.</p>'
+  );
+}
+function transferPolicy() {
+  return { priority: $("jobPriority").value, bandwidth: Number($("jobBandwidth").value) };
+}
+function add(urls = "", kind = "", quality = 0, media = null, policy = {}, hash = "") {
   popup(
     "Add download",
-    '<label>Save as<select id="kind"><option value="">Auto · file, YouTube or HLS</option><option value="video">Video page · MP4</option><option value="file">Original file</option><option value="hls">HLS recording</option><option value="page">Offline page · ZIP</option><option value="site">Offline site · ZIP</option></select></label>' +
+    '<label>Save as<select id="kind"><option value="">Auto · file, YouTube, HLS or DASH</option><option value="video">Video or audio page</option><option value="file">Original file</option><option value="hls">HLS recording</option><option value="page">Offline page · ZIP</option><option value="site">Offline site · ZIP</option></select></label>' +
       '<p class="small" id="modeHint" hidden></p>' +
       '<label>Download links<textarea id="urls" required spellcheck="false" placeholder="One HTTP, HTTPS or anonymous FTP link per line">' +
       esc(urls) +
       "</textarea></label>" +
       '<label id="quality-field" hidden>Video quality<span class="folder-field"><select id="quality"><option value="0">Best available</option></select><button type="button" data-cmd="qualities" class="secondary" id="probe">Check quality</button></span></label>' +
+      mediaFields() +
+      '<button type="button" data-cmd="collection" class="secondary" id="loadCollection" hidden>Load YouTube playlist or channel</button><div id="collection" hidden></div>' +
       '<label id="single">Filename <span class="muted small">· optional</span><input id="name" placeholder="Name automatically" maxlength="112"></label>' +
       folderField("Save to") +
-      '<details><summary>Schedule & verification</summary><label>Start time <span class="small">· leave blank to start now</span><input type="datetime-local" id="schedule"></label>' +
-      '<label id="hash-label">SHA-256 checksum <span class="small">· optional</span><input id="hash" maxlength="64" placeholder="Expected hash"></label></details>',
+      '<details id="transferSettings"><summary>Transfer settings</summary>' +
+      transferControls(policy) +
+      '<label id="mirrorField">Mirror URLs <span class="small">· one per line</span><textarea id="mirrors" spellcheck="false" placeholder="Up to seven HTTP or HTTPS sources for the same file">' +
+      esc(policy.mirrors?.join("\n")) +
+      "</textarea></label>" +
+      '<p class="small" id="mirrorHint">Enter the published SHA-256 below to use mirrors. Aura checks the completed file before saving it.</p>' +
+      '<label>Start time <span class="small">· leave blank to start now</span><input type="datetime-local" id="schedule"></label>' +
+      '<label id="hash-label">SHA-256 checksum <span class="small">· optional</span><input id="hash" maxlength="64" placeholder="Expected hash" value="' +
+      esc(hash) +
+      '"></label></details>',
     cancel() + submit("Download", "arrow-down-to-line"),
     "add",
   );
   $("kind").value = kind === "youtube" ? "video" : kind;
+  if (policy.mirrors?.length) $("transferSettings").open = true;
+  if (media) {
+    $("mediaFormat").value = media.format;
+    $("subtitleLanguages").value = media.subtitles.join(", ");
+    $("embedSubtitles").checked = media.embed || media.subtitles.length === 0;
+    $("thumbnail").checked = media.thumbnail;
+    $("metadata").checked = media.metadata;
+    $("audioLanguage").value = media.audioLanguage;
+    $("clipStart").value = media.start ?? "";
+    $("clipEnd").value = media.end ?? "";
+    $("liveSeconds").value = media.liveSeconds ?? "";
+  }
   if (quality) $("quality").add(new Option("Up to " + quality + "p", quality, true, true));
   let lastVideo = links().join("\n");
   $("urls").oninput =
@@ -384,25 +485,58 @@ function add(urls = "", kind = "", quality = 0) {
         const n = links().length;
         const hints = {
           youtube:
-            "Best saves the highest available resolution with audio. Use a public video page. Live and protected videos are unsupported.",
+            "Best prefers the highest available resolution, frame rate and HDR. Use a public, unprotected video page.",
           page: "Saves the page and same-site images in a reading layout. Extract the ZIP and open index.html.",
           site: "Saves up to 20 pages within two links of the starting page on the same site. Extract the ZIP and open index.html.",
-          hls: "Saves the highest-bandwidth combined, unencrypted recording on the same site. Live playlists and separate audio tracks are unsupported.",
+          hls: "Saves the highest-bandwidth combined, unencrypted recording on the same site. For live streams, choose Video or audio page and set a recording length.",
         };
         const mode = $("kind").value;
         const video =
           mode === "video" ||
+          (mode === "" && /\.mpd(?:[?#].*)?$/im.test($("urls").value)) ||
           (["", "file"].includes(mode) &&
             /(^|\n)https?:\/\/(?:(?:www|m|music)\.)?(?:youtube(?:-nocookie)?\.com|youtu\.be)\//i.test(
               $("urls").value,
             ));
+        const mirrorsAllowed =
+          n === 1 &&
+          !video &&
+          (mode === "file" || (!mode && !/\.m3u8(?:[?#]|$)/i.test(links()[0] || ""))) &&
+          /^https?:/i.test(links()[0] || "");
+        $("mirrorField").hidden = $("mirrorHint").hidden = !mirrorsAllowed;
         $("quality-field").hidden = !video;
+        $("mediaOptions").hidden = !video;
+        $("mediaOptions")
+          .querySelectorAll("input, select")
+          .forEach((field) => (field.disabled = !video));
+        $("loadCollection").hidden =
+          n !== 1 ||
+          !/^https?:\/\/(?:(?:www|m)\.)?youtube\.com\/(?:playlist\?|watch\?|@|channel\/|c\/|user\/)/i.test(
+            links()[0] || "",
+          ) ||
+          (links()[0].includes("/watch?") && !new URL(links()[0]).searchParams.has("list"));
+        const canEmbed = ["mp4", "mkv"].includes($("mediaFormat").value);
+        $("embedSubtitles").disabled = !video || !canEmbed;
+        if (!canEmbed) $("embedSubtitles").checked = false;
+        const extras = mediaSettings();
+        const suffix =
+          extras.thumbnail || extras.metadata || (extras.subtitles.length && !extras.embed)
+            ? "zip"
+            : extras.format === "aac"
+              ? "m4a"
+              : extras.format;
         const next = links().join("\n");
         if (next !== lastVideo) {
           lastVideo = next;
           $("quality").replaceChildren(new Option("Best available", "0"));
           $("probe").disabled = false;
           $("probe").textContent = "Check quality";
+          $("audioLanguages").replaceChildren();
+          $("clipEnd").removeAttribute("max");
+          $("subtitleHint").hidden = $("audioHint").hidden = true;
+          $("collection").hidden = true;
+          $("loadCollection").disabled = false;
+          $("loadCollection").textContent = "Load YouTube playlist or channel";
         }
         $("probe").hidden = n !== 1;
         $("modeHint").textContent =
@@ -414,7 +548,7 @@ function add(urls = "", kind = "", quality = 0) {
               : "");
         $("modeHint").hidden = !$("modeHint").textContent;
         $("name").placeholder = video
-          ? "Automatic · .mp4"
+          ? "Automatic · ." + suffix
           : mode === "page" || mode === "site"
             ? "Automatic · .zip"
             : "Name automatically";
@@ -422,6 +556,8 @@ function add(urls = "", kind = "", quality = 0) {
         $("form").querySelector("[type=submit]").textContent =
           ($("schedule").value ? "Schedule" : "Download") + (n > 1 ? " " + n + " files" : "");
       };
+  for (const id of ["mediaFormat", "subtitleLanguages", "embedSubtitles", "thumbnail", "metadata"])
+    $(id).addEventListener("input", $("urls").oninput);
   $("urls").oninput();
   $("urls").focus();
 }
@@ -435,7 +571,19 @@ function links() {
     ),
   ];
 }
-const options = ["adaptive", "recovery", "background", "widget", "notifications", "clipboard", "updates"];
+const options = [
+  "network_aware",
+  "respect_metered",
+  "low_memory",
+  "battery_saver",
+  "adaptive",
+  "recovery",
+  "background",
+  "widget",
+  "notifications",
+  "clipboard",
+  "updates",
+];
 function choice(key, title, hint = "", disabled = false) {
   return (
     '<label class="choice"><input id="' +
@@ -449,11 +597,20 @@ function choice(key, title, hint = "", disabled = false) {
     "</span></label>"
   );
 }
+function networkStatus() {
+  return [
+    environment.wifi ? "Wi-Fi" : null,
+    environment.metered ? "Metered connection" : null,
+    environment.saver ? "Windows battery saver" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 function prefs() {
   popup(
     "Settings",
     '<div class="tabs">' +
-      ["Downloads", "Desktop", "Updates"]
+      ["Downloads", "Desktop", "Updates", "Performance"]
         .map((tab, i) => btn("tab", tab, "", "", 'data-tab="' + i + '" aria-pressed="' + (i === 0) + '"'))
         .join("") +
       "</div>" +
@@ -519,7 +676,31 @@ function prefs() {
       (installed ? "<div>" + btn("checkUpdates", "Check for updates", "refresh-cw") + "</div>" : "") +
       '<p class="small" id="updateStatus" role="status">' +
       esc(updateMessage) +
-      '</p><div class="box"><strong>Browser updates</strong>Load the unpacked extension from the Browser extension panel. Keep it in that folder so it can reload new files. Browsers may ask you to approve new permissions.</div></section>',
+      '</p><div class="box"><strong>Browser updates</strong>Load the unpacked extension from the Browser extension panel. Keep it in that folder so it can reload new files. Browsers may ask you to approve new permissions.</div></section>' +
+      '<section class="preferences" hidden><p id="networkStatus" class="small" role="status">' +
+      networkStatus() +
+      "</p>" +
+      choice(
+        "network_aware",
+        "Tune Wi-Fi transfers",
+        "Use a smaller shared connection allowance when Windows routes internet traffic over Wi-Fi.",
+      ) +
+      choice(
+        "respect_metered",
+        "Reduce activity on metered connections",
+        "Start one file at a time and use fewer parallel requests.",
+      ) +
+      choice(
+        "battery_saver",
+        "Follow Windows battery saver",
+        "Start one file at a time and use fewer parallel requests when Windows enables battery saver.",
+      ) +
+      choice(
+        "low_memory",
+        "Low-memory mode",
+        "Use smaller verification buffers and fetch one HLS segment at a time for new transfers.",
+      ) +
+      "</section>",
     cancel() + submit("Save settings"),
     "prefs",
   );
@@ -566,7 +747,7 @@ function showDetails() {
         page: "Offline page",
         site: "Offline site",
         hls: "HLS recording",
-        video: "Video · " + (j.quality ? "up to " + j.quality + "p" : "best available"),
+        video: "Media · " + (j.quality ? "up to " + j.quality + "p" : "best available"),
         youtube: "YouTube · " + (j.quality ? "up to " + j.quality + "p" : "best available"),
         file: new URL(j.url).protocol.slice(0, -1).toUpperCase(),
       }[j.kind],
@@ -574,6 +755,9 @@ function showDetails() {
     ["Source", new URL(j.url).hostname],
     ["Folder", j.folder],
     ["Added", fmtDate(j.created)],
+    ["Priority", (j.transfer?.priority || "normal").replace(/^./, (c) => c.toUpperCase())],
+    ["Speed cap", j.transfer?.bandwidth ? bytes(j.transfer.bandwidth * 1024) + "/s" : "Queue limit"],
+    ...(j.transfer?.mirrors?.length ? [["Mirrors", j.transfer.mirrors.length + " alternate sources"]] : []),
   ];
   if (j.summary) fields.push(["Contents", j.summary]);
   if (j.finished) fields.push(["Completed", fmtDate(j.finished)]);
@@ -619,9 +803,11 @@ function showDetails() {
   update(
     $("detail-actions"),
     btn("copy", "Copy link", "copy", "plain") +
+      (j.status !== "complete" ? btn("jobPolicy", "Transfer settings", "gauge", "plain") : "") +
       '<div class="space"></div>' +
       (j.status === "complete"
-        ? btn("reveal", "Show in folder", "folder-open", "primary")
+        ? (canPreview(j) ? btn("preview", "Preview", "play") : "") +
+          btn("reveal", "Show in folder", "folder-open", "primary")
         : active(j)
           ? btn("pause", "Pause", "pause")
           : btn("resume", j.status === "failed" ? "Retry" : "Resume", "play", "primary")),
@@ -709,6 +895,33 @@ document.addEventListener("click", async (e) => {
       );
       drawMonitor();
       break;
+    case "jobPolicy":
+      if (j) {
+        selected = id;
+        popup("Transfer settings", transferControls(j.transfer), cancel() + submit("Save"), "jobPolicy");
+      }
+      break;
+    case "preview":
+      popup("Media preview", '<div id="previewPlayer" role="status">Opening preview…</div>', "", "preview");
+      selected = id;
+      send("preview", { id });
+      break;
+    case "collection":
+      b.disabled = true;
+      b.textContent = "Looking up videos…";
+      send("collection", { url: links()[0] });
+      break;
+    case "useCollection": {
+      const selected = [...$("collection").querySelectorAll("input:checked")].map((v) => v.value);
+      if (!selected.length) {
+        toast("Select at least one video.");
+        break;
+      }
+      $("urls").value = selected.join("\n");
+      $("kind").value = "video";
+      $("urls").oninput();
+      break;
+    }
     case "qualities":
       if (links().length === 1) {
         b.disabled = true;
@@ -768,7 +981,7 @@ document.addEventListener("click", async (e) => {
       confirmRemove(null);
       break;
     case "again":
-      add(j.url, j.kind, j.quality);
+      add(j.url, j.kind, j.quality, j.media, j.transfer, j.expected);
       break;
     case "copy": {
       const text = document.createElement("textarea");
@@ -824,6 +1037,8 @@ document.addEventListener("click", async (e) => {
         b,
         [
           btn("detail", "Details", "info", ""),
+          j.status !== "complete" ? btn("jobPolicy", "Transfer settings", "gauge", "") : "",
+          canPreview(j) ? btn("preview", "Preview", "play", "") : "",
           btn("copy", "Copy link", "copy", ""),
           j.status === "queued" ? btn("resume", "Start next", "play", "") : "",
           ["complete", "failed"].includes(j.status) ? btn("again", "Download again", "rotate-cw", "") : "",
@@ -853,12 +1068,24 @@ $("form").onsubmit = (e) => {
       urls,
       kind: $("kind").value || null,
       quality: $("quality-field").hidden ? 0 : Number($("quality").value),
+      media: $("mediaOptions").hidden ? {} : mediaSettings(),
+      transfer: {
+        ...transferPolicy(),
+        mirrors: $("mirrorField").hidden
+          ? []
+          : $("mirrors")
+              .value.split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+      },
       folder: $("folder").value.trim(),
       name: urls.length === 1 ? $("name").value.trim() : "",
       expected: urls.length === 1 ? $("hash").value.trim() : "",
       scheduled,
     });
     $("form").querySelector("[type=submit]").disabled = true;
+  } else if (modal === "jobPolicy") {
+    send("transferPolicy", { id: selected, ...transferPolicy() });
   } else if (modal === "prefs") {
     send("settings", {
       settings: {
@@ -877,6 +1104,10 @@ $("form").onsubmit = (e) => {
   }
 };
 $("dialog").onclose = () => {
+  if (modal === "preview") {
+    $("previewPlayer")?.replaceChildren();
+    send("preview", { id: null });
+  }
   modal = "";
   selected = "";
 };
@@ -963,6 +1194,8 @@ window.receive = (data) => {
       installed = !!data.installed;
       trayAvailable = !!data.trayAvailable;
       ({ jobs, settings, connected, browserPath } = data);
+      environment = data.environment || {};
+      if ($("networkStatus")) $("networkStatus").textContent = networkStatus();
       document.documentElement.dataset.theme = settings.dark ? "dark" : "light";
       if (!settings.clipboard && clipLink) dismissLink();
       if (settings.clipboard && data.clipboardReady === false)
@@ -971,6 +1204,46 @@ window.receive = (data) => {
       $("warning").textContent = data.warning || "";
       render();
       if (data.welcome) browser();
+      break;
+    case "preview":
+      if (modal === "preview" && selected === data.id) {
+        const player = document.createElement(
+          /\.(mp3|flac|wav|aac|m4a)$/i.test(job(data.id)?.name || "") ? "audio" : "video",
+        );
+        player.controls = true;
+        player.preload = "metadata";
+        player.src = data.url;
+        player.addEventListener("error", () =>
+          toast("This file or codec cannot play in WebView2. Open the saved file with your media player."),
+        );
+        $("previewPlayer").replaceChildren(player);
+      }
+      break;
+    case "collection":
+      if (modal === "add" && links()[0] === data.url) {
+        $("loadCollection").disabled = false;
+        $("loadCollection").textContent = "Load YouTube playlist or channel";
+        if (data.error) {
+          toast(data.error);
+          break;
+        }
+        const list = $("collection");
+        list.innerHTML =
+          '<div class="collection-videos">' +
+          data.videos
+            .map(
+              ({ url, title }) =>
+                '<label class="choice"><input type="checkbox" checked value="' +
+                esc(url) +
+                '"><span>' +
+                esc(title) +
+                "</span></label>",
+            )
+            .join("") +
+          "</div>" +
+          btn("useCollection", "Use selected links", "");
+        list.hidden = false;
+      }
       break;
     case "qualities":
       if (modal === "add" && $("probe") && data.url === links()[0]) {
@@ -982,13 +1255,27 @@ window.receive = (data) => {
         }
         const picker = $("quality");
         const previous = picker.value;
-        picker.replaceChildren(new Option("Best available · " + data.levels[0].value + "p", "0"));
-        for (const { width, height, value, fps } of data.levels) {
-          picker.add(
-            new Option(value + "p · " + width + " × " + height + (fps ? " · " + fps + " fps" : ""), value),
-          );
+        const { levels, audio, subtitles, duration, live } = data.info;
+        picker.replaceChildren(
+          new Option(levels.length ? "Best available · " + levels[0].value + "p" : "Best available", "0"),
+        );
+        for (const level of levels) {
+          picker.add(new Option(qualityLabel(level), level.value));
         }
-        picker.value = data.levels.some((x) => x.value === Number(previous)) ? previous : "0";
+        picker.value = levels.some((x) => x.value === Number(previous)) ? previous : "0";
+        $("audioLanguages").replaceChildren(...audio.map((lang) => new Option(lang, lang)));
+        $("audioHint").hidden = !audio.length;
+        $("audioHint").textContent = audio.length ? "Available audio languages: " + audio.join(", ") : "";
+        $("subtitleHint").hidden = !subtitles.length;
+        $("subtitleHint").textContent = subtitles.length ? "Available captions: " + subtitles.join(", ") : "";
+        if (duration) $("clipEnd").max = Math.ceil(duration);
+        else $("clipEnd").removeAttribute("max");
+        if (live) {
+          $("mediaOptions").open = true;
+          $("liveSeconds").focus();
+        }
+        if (!levels.length && !audio.length)
+          toast("No public video quality was reported. Some audio-only sources may still be available.");
       }
       break;
     case "added":
@@ -998,6 +1285,10 @@ window.receive = (data) => {
       break;
     case "folder":
       if ($("folder") && modal) $("folder").value = data.path;
+      break;
+    case "policySaved":
+      if (modal === "jobPolicy") $("dialog").close();
+      toast("Transfer settings saved");
       break;
     case "saved":
       if (modal === "prefs") {

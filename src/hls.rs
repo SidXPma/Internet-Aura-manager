@@ -160,7 +160,7 @@ impl Transfer {
     }
 
     pub async fn hls(&self, mut url: Url) -> Result<()> {
-        let client = Self::scoped_client(&url)?;
+        let client = self.scoped_client(&url)?;
         let mut level = 0;
         let mut quality = String::new();
         let (parts, ext, signature) = loop {
@@ -236,7 +236,11 @@ impl Transfer {
         };
         // Buffered futures fetch in parallel but yield bytes in playlist order.
         // A pause discards only uncommitted fragments. Bound in-flight memory.
-        let lanes = self.connections.min(4);
+        let lanes = if self.low_memory {
+            1
+        } else {
+            self.connection_limit().min(4)
+        };
         let mut stream = stream::iter(
             parts
                 .into_iter()

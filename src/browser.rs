@@ -177,7 +177,7 @@ pub fn serve() -> Result<()> {
         Ok(json!({"ok":true,"version":env!("CARGO_PKG_VERSION")}))
     } else if message["action"] == "qualities" {
         crate::youtube::lookup(message["url"].as_str().unwrap_or_default())
-            .map(|levels| json!({"ok":true,"levels":levels}))
+            .map(|info| json!({"ok":true,"levels":info.levels,"audio":info.audio,"subtitles":info.subtitles,"live":info.live}))
     } else {
         deliver(&message).map(|()| json!({"ok":true}))
     };

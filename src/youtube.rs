@@ -1,4 +1,8 @@
-use crate::{model::safe_name, transfer::Transfer};
+use crate::{
+    media::{self, Format, Options},
+    model::safe_name,
+    transfer::Transfer,
+};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 use serde_json::Value;
@@ -6,7 +10,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::Ordering,
     time::Duration,
 };
 use tokio::{
@@ -148,7 +151,6 @@ fn helper(tools: &Path, folder: &Path) -> Command {
         "--no-remote-components",
         "--no-cookies",
         "--no-cookies-from-browser",
-        "--no-playlist",
         "--no-cache-dir",
         "--no-js-runtimes",
     ]);
@@ -161,10 +163,6 @@ fn helper(tools: &Path, folder: &Path) -> Command {
     }
 
     cmd.arg("--ffmpeg-location").arg(tools).args([
-        "--match-filter",
-        "!is_live",
-        "--playlist-end",
-        "1",
         "--socket-timeout",
         "18",
         "--encoding",
@@ -180,12 +178,18 @@ fn sort_order(quality: u16) -> String {
     } else {
         format!("res:{quality}")
     };
-    format!("{resolution},fps,br,vcodec:h264,acodec:aac")
+    format!("{resolution},fps,hdr:12,br,vcodec:h264,acodec:aac")
 }
 
-fn levels(formats: &Value) -> Result<Vec<Value>> {
+fn levels(formats: &Value, duration: Option<f64>) -> Result<Vec<Value>> {
     let mut unique = std::collections::BTreeMap::new();
-    for fmt in formats.as_array().context("No video formats available")? {
+    let formats = formats.as_array().context("No video formats available")?;
+    let audio_size = formats
+        .iter()
+        .rev()
+        .find(|f| f["vcodec"] == "none" && has_audio(f) && f["has_drm"] != true)
+        .and_then(|f| estimate(f, duration));
+    for fmt in formats {
         let (Some(w), Some(h)) = (fmt["width"].as_u64(), fmt["height"].as_u64()) else {
             continue;
         };
@@ -200,16 +204,82 @@ fn levels(formats: &Value) -> Result<Vec<Value>> {
         }
         let fps = fmt["fps"].as_f64().unwrap_or_default().round() as u64;
         let value = w.min(h);
-        let level = unique.entry(value).or_insert((0, 0, 0));
-        if (fps, w * h) > (level.0, level.1 * level.2) {
-            *level = (fps, w, h);
+        let hdr = fmt["dynamic_range"].as_str().filter(|v| *v != "SDR");
+        let size = estimate(fmt, duration).and_then(|bytes| {
+            if fmt["acodec"] == "none" {
+                bytes.checked_add(audio_size?)
+            } else {
+                Some(bytes)
+            }
+        });
+        let rank = (fps, hdr.is_some(), w * h);
+        let row = serde_json::json!({"value":value,"width":w,"height":h,"fps":fps,"hdr":hdr,"bytes":size});
+        let level = unique.entry(value).or_insert_with(|| (rank, row.clone()));
+        if rank >= level.0 {
+            *level = (rank, row);
         }
     }
     ensure!(!unique.is_empty(), "No public video resolutions found.");
-    Ok(unique.into_iter().rev().take(64).map(|(value,(fps,width,height))|serde_json::json!({"value":value,"width":width,"height":height,"fps":fps})).collect())
+    Ok(unique
+        .into_values()
+        .rev()
+        .take(64)
+        .map(|(_, row)| row)
+        .collect())
 }
 
-pub async fn qualities(input: &str) -> Result<Vec<Value>> {
+fn has_audio(format: &Value) -> bool {
+    format["acodec"]
+        .as_str()
+        .is_some_and(|codec| !matches!(codec, "none" | ""))
+}
+fn estimate(format: &Value, duration: Option<f64>) -> Option<u64> {
+    format["filesize"]
+        .as_u64()
+        .or_else(|| format["filesize_approx"].as_u64())
+        .or_else(|| {
+            let bytes = format["tbr"].as_f64()? * 125.0 * duration?;
+            (bytes.is_finite() && bytes > 0.).then_some(bytes as u64)
+        })
+        .filter(|n| *n > 0)
+}
+
+#[derive(serde::Serialize)]
+pub struct VideoInfo {
+    pub levels: Vec<Value>,
+    pub audio: Vec<String>,
+    pub subtitles: Vec<String>,
+    pub duration: Option<f64>,
+    pub live: bool,
+}
+
+async fn probe(mut command: Command) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut child = command.spawn()?;
+    let _group = ProcessGroup::attach(&child)?;
+    let mut stdout = child.stdout.take().unwrap().take(8 * 1024 * 1024 + 1);
+    let mut stderr = child.stderr.take().unwrap().take(65537);
+    tokio::time::timeout(Duration::from_secs(45), async {
+        let (mut data, mut errors) = (Vec::new(), Vec::new());
+        tokio::try_join!(
+            stdout.read_to_end(&mut data),
+            stderr.read_to_end(&mut errors)
+        )?;
+        ensure!(
+            data.len() <= 8 * 1024 * 1024 && errors.len() <= 65536,
+            "The video lookup returned too much data."
+        );
+        ensure!(
+            child.wait().await?.success(),
+            "{}",
+            failure(&String::from_utf8_lossy(&errors))
+        );
+        Ok(data)
+    })
+    .await
+    .context("Looking up media timed out")?
+}
+pub async fn qualities(input: &str) -> Result<VideoInfo> {
     let url = crate::model::parse_url(input)?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),
@@ -218,37 +288,147 @@ pub async fn qualities(input: &str) -> Result<Vec<Value>> {
     let page = canonical(&url)?.unwrap_or(url);
     let tools = tools()?;
     let work = tempfile::tempdir()?;
-    let child = helper(&tools, work.path())
-        .args([
-            "--simulate",
-            "--print",
-            "%(formats.:.{width,height,vcodec,acodec,fps,has_drm})j",
-            "--",
-        ])
-        .arg(page.as_str())
-        .spawn()?;
-    let _group = ProcessGroup::attach(&child)?;
-    let output = tokio::time::timeout(Duration::from_secs(35), child.wait_with_output())
-        .await
-        .context("Looking up video quality timed out")??;
-    ensure!(
-        output.status.success(),
-        "{}",
-        failure(&String::from_utf8_lossy(&output.stderr))
-    );
-    levels(&serde_json::from_slice(&output.stdout).context("No public video formats found")?)
+    let mut command = helper(&tools, work.path());
+    command.args(["--no-playlist","--playlist-end","1","--simulate",
+        "--format-sort-force","-S",&sort_order(0),
+        "--print","%(formats.:.{width,height,vcodec,acodec,fps,has_drm,dynamic_range,filesize,filesize_approx,tbr,language})j",
+        "--print","%(.{subtitles,automatic_captions,duration,is_live})j","--"
+    ]).arg(page.as_str());
+    let output = probe(command).await?;
+    let data = std::str::from_utf8(&output)?;
+    let (formats, info) = data
+        .trim()
+        .split_once('\n')
+        .context("No public video formats found")?;
+    let formats: Value = serde_json::from_str(formats)?;
+    let info: Value = serde_json::from_str(info)?;
+    let audio: std::collections::BTreeSet<_> = formats
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| has_audio(f) && f["has_drm"] != true)
+        .filter_map(|f| f["language"].as_str())
+        .filter(|s| media::language(s))
+        .map(str::to_owned)
+        .collect();
+    let subtitles: std::collections::BTreeSet<_> = ["subtitles", "automatic_captions"]
+        .into_iter()
+        .filter_map(|k| info[k].as_object())
+        .flat_map(|o| o.keys())
+        .filter(|s| media::language(s))
+        .cloned()
+        .collect();
+    Ok(VideoInfo {
+        levels: levels(&formats, info["duration"].as_f64()).unwrap_or_default(),
+        audio: audio.into_iter().take(120).collect(),
+        subtitles: subtitles.into_iter().take(240).collect(),
+        duration: info["duration"].as_f64(),
+        live: info["is_live"] == true,
+    })
 }
 
-pub fn lookup(input: &str) -> Result<Vec<Value>> {
+pub async fn collection(input: &str) -> Result<Vec<Value>> {
+    let url = crate::model::parse_url(input)?;
+    ensure!(
+        matches!(
+            url.host_str(),
+            Some("youtube.com" | "www.youtube.com" | "m.youtube.com")
+        ) && matches!(url.scheme(), "https" | "http")
+            && url.port().is_none(),
+        "Paste a public YouTube playlist or channel link."
+    );
+    let mut segments = url.path_segments().into_iter().flatten();
+    let first = segments.next().unwrap_or_default();
+    let mut collection = Url::parse("https://www.youtube.com/")?;
+    if first == "playlist" || first == "watch" {
+        let list = url
+            .query_pairs()
+            .find(|(key, _)| key == "list")
+            .map(|(_, v)| v)
+            .filter(|id| {
+                (3..=128).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            })
+            .context("Paste a link that contains a public playlist ID.")?;
+        collection.set_path("/playlist");
+        collection.query_pairs_mut().append_pair("list", &list);
+    } else {
+        let (owner, id) = if first.starts_with('@') {
+            ("", first)
+        } else {
+            (first, segments.next().unwrap_or_default())
+        };
+        ensure!(
+            (owner.is_empty() || matches!(owner, "channel" | "c" | "user"))
+                && (2..=128).contains(&id.len())
+                && !matches!(id, ".." | "."),
+            "Paste a public YouTube playlist or channel link."
+        );
+        let mut path = collection.path_segments_mut().unwrap();
+        path.clear();
+        if !owner.is_empty() {
+            path.push(owner);
+        }
+        let id = percent_encoding::percent_decode_str(id).decode_utf8()?;
+        path.push(&id).push("videos");
+    }
+    let tools = tools()?;
+    let work = tempfile::tempdir()?;
+    let mut cmd = helper(&tools, work.path());
+    cmd.args([
+        "--flat-playlist",
+        "--yes-playlist",
+        "--lazy-playlist",
+        "--playlist-end",
+        "100",
+        "--simulate",
+        "--print",
+        "%(.{id,title})j",
+        "--",
+    ])
+    .arg(collection.as_str());
+    let mut seen = std::collections::HashSet::new();
+    let output = probe(cmd).await?;
+    let rows: Vec<_> = std::str::from_utf8(&output)?
+        .lines()
+        .take(100)
+        .filter_map(|line| {
+            let entry: Value = serde_json::from_str(line).ok()?;
+            let id = entry["id"].as_str()?;
+            let mut url = Url::parse("https://www.youtube.com/watch").ok()?;
+            url.query_pairs_mut().append_pair("v", id);
+            let video = canonical(&url).ok()??;
+            if !seen.insert(video.clone()) {
+                return None;
+            }
+            let title: String = entry["title"]
+                .as_str()
+                .unwrap_or(id)
+                .chars()
+                .take(150)
+                .collect();
+            Some(serde_json::json!({"url":video.as_str(),"title":title}))
+        })
+        .collect();
+    ensure!(
+        !rows.is_empty(),
+        "No public videos were found in that playlist or channel."
+    );
+    Ok(rows)
+}
+
+pub fn lookup(input: &str) -> Result<VideoInfo> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(qualities(input))
 }
-fn title_name(title: &str) -> String {
+fn title_name(title: &str, ext: &str) -> String {
     let title = safe_name(&title.replace(['/', '\\'], " - "));
     format!(
-        "{}.mp4",
+        "{}.{ext}",
         title
             .chars()
             .take(100)
@@ -275,13 +455,13 @@ fn failure(log: &str) -> &'static str {
     } else if log.contains("unavailable") || log.contains("removed") {
         "This video is unavailable. Check the link and try a public video."
     } else if log.contains("requested format") {
-        "No MP4 was available at that quality. Try Best or update the video tools."
+        "The requested stream or audio language was unavailable. Check quality and try again."
     } else if log.contains("no space") || log.contains("not enough space") {
         "There is not enough space for the video and its audio track."
     } else if log.contains("timed out") || log.contains("network") {
         "The site did not respond. Check the connection and retry."
     } else {
-        "Video download failed. Check the public video link or update the video tools."
+        "Media download failed. Check whether the public player and selected options are supported, or update the video tools."
     }
 }
 fn command(path: &Path, dir: &Path) -> Command {
@@ -294,7 +474,12 @@ fn command(path: &Path, dir: &Path) -> Command {
         .stderr(Stdio::piped());
     cmd
 }
-async fn verify(tools: &Path, dir: &Path) -> Result<(u64, u64)> {
+async fn verify(tools: &Path, dir: &Path, format: Format) -> Result<Vec<Value>> {
+    let demuxer = match format {
+        Format::Mp4 | Format::Aac => "mov",
+        Format::Mkv | Format::Webm => "matroska",
+        _ => format.ext(),
+    };
     let probe = command(&tools.join("ffprobe.exe"), dir)
         .args([
             "-v",
@@ -302,33 +487,177 @@ async fn verify(tools: &Path, dir: &Path) -> Result<(u64, u64)> {
             "-protocol_whitelist",
             "file",
             "-f",
-            "mov",
+            demuxer,
             "-show_entries",
-            "stream=codec_type,width,height",
+            "stream=codec_type,width,height,codec_name",
             "-of",
             "json",
-            "media.mp4",
         ])
+        .arg(format!("media.{}", format.ext()))
         .output()
         .await?;
     ensure!(
         probe.status.success(),
-        "The downloaded file is not a playable MP4."
+        "The downloaded file is not playable."
     );
     let data: Value = serde_json::from_slice(&probe.stdout)?;
-    let streams = data["streams"]
-        .as_array()
-        .context("No tracks in the downloaded video")?;
+    let streams = data["streams"].as_array().context("No playable tracks")?;
     ensure!(
         streams.iter().any(|s| s["codec_type"] == "audio"),
-        "The downloaded video has no audio track."
+        "The downloaded file has no audio track."
     );
-    streams
-        .iter()
-        .find(|s| s["codec_type"] == "video")
-        .and_then(|s| Some((s["width"].as_u64()?, s["height"].as_u64()?)))
-        .filter(|(w, h)| *w > 0 && *h > 0)
-        .context("The downloaded file has no video track.")
+    ensure!(
+        format.audio()
+            || streams
+                .iter()
+                .any(|s| s["codec_type"] == "video" && s["width"].as_u64().is_some_and(|w| w > 0)),
+        "The downloaded file has no video track."
+    );
+    Ok(streams.clone())
+}
+
+fn media_args(cmd: &mut Command, quality: u16, options: &Options) {
+    cmd.args(["--no-playlist", "--playlist-end", "1", "--match-filter"]);
+    if let Some(seconds) = options.live_seconds {
+        cmd.arg("is_live & !has_drm")
+            .args(["--downloader", "ffmpeg", "--downloader-args"])
+            .arg(format!("ffmpeg_o:-t {seconds}"))
+            .args([
+                "--downloader-args",
+                "ffmpeg_i:-protocol_whitelist http,https,tcp,tls,crypto",
+            ]);
+    } else {
+        cmd.arg("!is_live & !has_drm");
+        if let Some(end) = options.end {
+            cmd.arg("--download-sections")
+                .arg(format!("*{}-{end}", options.start.unwrap_or(0)))
+                .args([
+                    "--downloader-args",
+                    "ffmpeg_i:-protocol_whitelist http,https,tcp,tls,crypto",
+                ]);
+        }
+    }
+    let languages: Vec<_> = options.audio_languages().collect();
+    let selector = if options.live_seconds.is_some() {
+        "b[protocol^=m3u8]".to_owned()
+    } else if languages.is_empty() {
+        if options.format.audio() {
+            "ba/b"
+        } else {
+            "bv*+ba/b"
+        }
+        .to_owned()
+    } else if options.format.audio() {
+        format!("ba[language={0}]/b[language={0}]", languages[0])
+    } else {
+        let selected = languages
+            .iter()
+            .map(|lang| format!("+ba[language={lang}]"))
+            .collect::<String>();
+        if languages.len() > 1 {
+            cmd.arg("--audio-multistreams");
+            format!("bv{selected}")
+        } else {
+            format!("bv{selected}/b[language={}]", languages[0])
+        }
+    };
+    cmd.args([
+        "-f",
+        &selector,
+        "--format-sort-force",
+        "-S",
+        &sort_order(quality),
+    ]);
+    let ext = options.format.ext();
+    match options.format {
+        Format::Mp4 | Format::Mkv => {
+            cmd.args(["--merge-output-format", ext, "--remux-video", ext]);
+        }
+        Format::Webm => {
+            cmd.args(["--merge-output-format", "mkv", "--recode-video", "webm"]);
+        }
+        _ => {
+            cmd.args(["--extract-audio", "--audio-format", ext]);
+        }
+    }
+    if !options.subtitles.is_empty() {
+        cmd.args(["--write-subs", "--write-auto-subs", "--sub-langs"])
+            .arg(options.subtitles.join(","))
+            .args(["--convert-subs", "srt"]);
+        if options.embed {
+            cmd.arg("--embed-subs");
+        }
+    }
+    if options.thumbnail {
+        cmd.arg("--write-thumbnail");
+    }
+}
+
+async fn package(dir: &Path, media: &Path, options: &Options, metadata: Value) -> Result<PathBuf> {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let out = dir.join("bundle.zip");
+    let mut zip = ZipWriter::new(fs::File::create_new(&out)?);
+    let opts = SimpleFileOptions::default().large_file(true);
+    let mut sources = vec![(
+        media.to_path_buf(),
+        format!("media.{}", options.format.ext()),
+    )];
+    let mut subtitles = 0;
+    let mut thumbnail = false;
+    for candidate in fs::read_dir(dir)? {
+        let entry = candidate?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if options.thumbnail
+            && matches!(
+                name.as_str(),
+                "media.jpg" | "media.jpeg" | "media.png" | "media.webp"
+            )
+        {
+            thumbnail = true;
+            sources.push((entry.path(), name));
+        } else if !options.embed
+            && let Some(lang) = name
+                .strip_prefix("media.")
+                .and_then(|n| n.strip_suffix(".srt"))
+            && options.subtitles.iter().any(|s| s == lang)
+        {
+            subtitles += 1;
+            sources.push((entry.path(), name));
+        }
+    }
+    ensure!(
+        options.embed || subtitles == options.subtitles.len(),
+        "Only {subtitles} of {} requested subtitle languages were available.",
+        options.subtitles.len()
+    );
+    ensure!(
+        !options.thumbnail || thumbnail,
+        "This video has no downloadable thumbnail."
+    );
+    for (path, name) in sources {
+        use std::io::Read;
+        zip.start_file(name, opts)?;
+        let mut input = fs::File::open(path)?;
+        let mut bytes = vec![0; 1024 * 1024];
+        loop {
+            let n = input.read(&mut bytes)?;
+            if n == 0 {
+                break;
+            }
+            zip.write_all(&bytes[..n])?;
+            tokio::task::yield_now().await;
+        }
+    }
+    if options.metadata {
+        zip.start_file("metadata.json", opts)?;
+        serde_json::to_writer_pretty(&mut zip, &metadata)?;
+    }
+    zip.finish()?;
+    Ok(out)
 }
 
 impl Transfer {
@@ -340,7 +669,7 @@ impl Transfer {
         );
         let source = watch.host_str().unwrap_or("Video");
         let tools = tools()?;
-        let (folder, quality, path) = {
+        let (folder, quality, options, path) = {
             let mut j = self.job.lock().unwrap();
             j.phase = "Finding video".into();
             j.done = 0;
@@ -348,7 +677,7 @@ impl Transfer {
             j.summary.clear();
             j.validator = None;
             j.parts.clear();
-            (j.folder.clone(), j.quality, j.partial())
+            (j.folder.clone(), j.quality, j.media.clone(), j.partial())
         };
         let work = VideoWork(
             tempfile::Builder::new()
@@ -356,17 +685,12 @@ impl Transfer {
                 .tempdir_in(folder)?,
         );
         let mut cmd = helper(&tools, work.path());
-        let rate = self.limiter.limit.load(Ordering::Relaxed);
+        let rate = self.rate();
         if rate > 0 {
             cmd.arg("--limit-rate").arg(format!("{rate}K"));
         }
-        cmd.args(["-f", "bv*+ba/b", "--format-sort-force", "-S"])
-            .arg(sort_order(quality))
-            .args([
-                "--merge-output-format",
-                "mp4",
-                "--remux-video",
-                "mp4",
+        media_args(&mut cmd, quality, &options);
+        cmd.args([
                 "--retries",
                 "3",
                 "--extractor-retries",
@@ -378,7 +702,7 @@ impl Transfer {
                 "--progress-delta",
                 "0.25",
                 "--print",
-                "before_dl:meta %(.{title,height,filesize,filesize_approx})j",
+                "before_dl:meta %(.{title,channel,uploader,duration,upload_date,width,height,fps,dynamic_range,filesize,filesize_approx})j",
                 "--print",
                 "after_move:done %(ext)s",
                 "--progress-template",
@@ -396,20 +720,35 @@ impl Transfer {
         let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
         let mut errors = String::new();
         let mut finished = false;
+        let mut metadata = Value::Null;
+        let ext = options.format.ext();
         let mut totals = std::collections::HashMap::new();
         let (mut stdout, mut stderr) = (true, true);
+        let deadline = options.live_seconds.map(|seconds| {
+            tokio::time::Instant::now() + Duration::from_secs(u64::from(seconds) + 150)
+        });
+        let live_timeout = async {
+            if let Some(end) = deadline {
+                tokio::time::sleep_until(end).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::pin!(live_timeout);
         while stdout || stderr {
             tokio::select! {
+                _=&mut live_timeout=>bail!("The livestream stalled. Try a fresh public link."),
                 next=out.next_line(), if stdout=>{
                     let Some(line)=next? else { stdout=false;continue };
                     let mut j=self.job.lock().unwrap();
                     if let Some(json)=line.strip_prefix("meta ") {
                         let meta:Value=serde_json::from_str(json)?;
                         if !j.custom_name && let Some(title)=meta["title"].as_str() {
-                            j.name=title_name(title);
+                            j.name=title_name(title,options.extension());
                         }
                         j.total=meta["filesize"].as_u64().or_else(||meta["filesize_approx"].as_u64());
-                        j.phase="Downloading video".into();
+                        metadata=meta;
+                        j.phase=if options.live_seconds.is_some() {"Recording livestream"} else if options.format.audio() {"Downloading audio"} else {"Downloading video"}.into();
                         j.active=1;
                     } else if let Some((track,n))=line.strip_prefix("p ").and_then(|s|s.split_once(' ')) && let Ok(bytes)=n.parse::<u64>() {
                         totals.insert(track.to_owned(),bytes);
@@ -418,7 +757,7 @@ impl Transfer {
                         if totals.len()>1 {j.phase="Downloading audio".into();}
                     } else if line=="merge"{
                         j.phase="Combining tracks".into();
-                    } else if line=="done mp4"{
+                    } else if line.strip_prefix("done ")==Some(ext){
                         finished=true;
                     }
                 }
@@ -434,13 +773,37 @@ impl Transfer {
         }
         ensure!(
             finished,
-            "Choose a published video. Live broadcasts are unsupported."
+            "No playable media was produced. Check the public link, selected audio language or recording mode."
         );
-        let (width, height) =
-            tokio::time::timeout(Duration::from_secs(30), verify(&tools, work.path()))
-                .await
-                .context("Video verification timed out")??;
-        let media = work.path().join("media.mp4");
+        let mut media = work.path().join(format!("media.{ext}"));
+        let streams = tokio::time::timeout(
+            Duration::from_secs(30),
+            verify(&tools, work.path(), options.format),
+        )
+        .await
+        .context("Media verification timed out")??;
+        if options.embed {
+            ensure!(
+                streams
+                    .iter()
+                    .filter(|s| s["codec_type"] == "subtitle")
+                    .count()
+                    >= options.subtitles.len(),
+                "Not all requested subtitle languages could be embedded."
+            );
+        }
+        ensure!(
+            streams
+                .iter()
+                .filter(|s| s["codec_type"] == "audio")
+                .count()
+                >= options.audio_languages().count(),
+            "The saved file is missing a requested audio track."
+        );
+        if options.bundle() {
+            self.job.lock().unwrap().phase = "Packaging media".into();
+            media = package(work.path(), &media, &options, metadata).await?;
+        }
         let len = fs::metadata(&media)?.len();
         ensure!(len > 0, "The video file is empty");
         if let Ok(meta) = path.symlink_metadata() {
@@ -451,7 +814,16 @@ impl Transfer {
         let mut j = self.job.lock().unwrap();
         j.done = len;
         j.total = Some(len);
-        j.summary = format!("{source} · {width} × {height} · MP4 with audio");
+        let detail = streams
+            .iter()
+            .find(|s| s["codec_type"] == "video")
+            .map(|s| format!("{} × {} · ", s["width"], s["height"]))
+            .unwrap_or_default();
+        j.summary = format!(
+            "{source} · {detail}{}{}",
+            ext.to_uppercase(),
+            if options.bundle() { " in ZIP" } else { "" }
+        );
         Ok(())
     }
 }
@@ -463,14 +835,18 @@ mod tests {
     fn all_public_resolutions_in_descending_order() {
         let rows = levels(&serde_json::json!([
             {"width":720,"height":1280,"fps":30},
-            {"width":7680,"height":4320,"fps":60},
+            {"width":7680,"height":4320,"fps":120,"dynamic_range":"HDR10","filesize_approx":2000,"acodec":"none"},
+            {"vcodec":"none","acodec":"opus","filesize":300},
             {"width":1280,"height":720,"fps":60},
             {"width":1920,"height":1080,"has_drm":true},
             {"width":96,"height":72,"vcodec":"none"}
-        ]))
+        ]), None)
         .unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["value"], 4320);
+        assert_eq!(rows[0]["hdr"], "HDR10");
+        assert_eq!(rows[0]["fps"], 120);
+        assert_eq!(rows[0]["bytes"], 2300);
         assert_eq!(rows[1]["fps"], 60);
         assert!(sort_order(0).starts_with("res,"));
     }
@@ -507,7 +883,7 @@ mod tests {
     #[test]
     fn video_titles_are_safe_and_keep_mp4_suffix() {
         for raw in ["CON", "./a:b/..\\f.exe", &"x".repeat(152)] {
-            let name = title_name(raw);
+            let name = title_name(raw, "mp4");
             assert_eq!(safe_name(&name), name);
             assert!(name.ends_with(".mp4"));
         }

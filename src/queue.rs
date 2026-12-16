@@ -1,10 +1,10 @@
 use crate::{
     browser,
     model::*,
-    transfer::{Limiter, Transfer},
+    performance::{Connections, Environment},
+    transfer::{HttpClients, Limiter, Transfer},
 };
 use anyhow::{Context, Result, bail};
-use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -38,6 +38,17 @@ pub enum Action {
         shown: bool,
     },
     Add(Add),
+    Collection {
+        url: String,
+    },
+    TransferPolicy {
+        id: String,
+        priority: Priority,
+        bandwidth: u32,
+    },
+    Preview {
+        id: Option<String>,
+    },
     Qualities {
         url: String,
     },
@@ -73,6 +84,7 @@ struct Running {
     handle: JoinHandle<Result<()>>,
     token: CancellationToken,
     sample: (Instant, u64),
+    limiter: Arc<Limiter>,
 }
 
 pub struct Queue {
@@ -80,11 +92,16 @@ pub struct Queue {
     settings: Settings,
     jobs: Vec<Shared>,
     running: HashMap<String, Running>,
-    client: Client,
+    clients: Arc<HttpClients>,
+    environment: Environment,
+    last_environment: Instant,
+    allocation: Arc<Connections>,
+    isolated: bool,
     limiter: Arc<Limiter>,
     last_save: Instant,
     dirty: bool,
     connected: bool,
+    preview: Option<crate::preview::Session>,
     notice: Option<String>,
     ready: bool,
 }
@@ -96,12 +113,13 @@ fn shared(j: Job) -> Shared {
 impl Queue {
     pub fn new(root: PathBuf, state: State) -> Result<Self> {
         let connected = browser::enabled(&root);
-        let client = Client::builder()
-            .user_agent(concat!("InternetAuraManager/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(35))
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()?;
+        let clients = Arc::new(HttpClients::new()?);
+        let isolated = std::env::var_os("AURA_DATA_DIR").is_some();
+        let environment = if isolated {
+            Environment::default()
+        } else {
+            Environment::detect()
+        };
         let limiter = Arc::new(Limiter::default());
         limiter.limit.store(state.settings.limit, Ordering::Relaxed);
         Ok(Self {
@@ -109,11 +127,16 @@ impl Queue {
             settings: state.settings,
             jobs: state.jobs.into_iter().map(shared).collect(),
             running: HashMap::new(),
-            client,
+            clients,
+            environment,
+            last_environment: Instant::now(),
+            allocation: Arc::new(Connections::default()),
+            isolated,
             limiter,
             last_save: Instant::now(),
             dirty: false,
             connected,
+            preview: None,
             notice: None,
             ready: false,
         })
@@ -154,7 +177,7 @@ impl Queue {
             })
             .collect();
         json!({"type":"state","jobs":jobs,"settings":self.settings,"connected":self.connected,
-               "browserPath":browser::folder(&self.root,false),"warning":self.notice})
+               "browserPath":browser::folder(&self.root,false),"warning":self.notice,"environment":self.environment})
     }
 
     fn add(&mut self, spec: Add) -> Result<()> {
@@ -184,9 +207,49 @@ impl Queue {
             Action::Widget { shown } => {
                 self.settings.widget = shown;
             }
+            Action::TransferPolicy {
+                id,
+                priority,
+                bandwidth,
+            } => {
+                anyhow::ensure!(
+                    bandwidth <= 1_000_000,
+                    "Invalid per-download bandwidth limit."
+                );
+                let job = self.find(&id)?;
+                let mut job = job.lock().unwrap();
+                job.transfer.priority = priority;
+                job.transfer.bandwidth = bandwidth;
+                drop(job);
+                if let Some(task) = self.running.get(&id) {
+                    task.limiter.limit.store(bandwidth, Ordering::Relaxed);
+                }
+                self.persist()?;
+                send(Event::Data(json!({"type":"policySaved"})));
+                return Ok(());
+            }
+            Action::Preview { id } => {
+                self.preview = None;
+                if let Some(id) = id {
+                    let path = {
+                        let job = self.find(&id)?;
+                        let job = job.lock().unwrap();
+                        anyhow::ensure!(
+                            job.status == Status::Complete,
+                            "Wait for the download to finish."
+                        );
+                        job.folder.join(&job.name)
+                    };
+                    let (session, url) = crate::preview::Session::open(&path)?;
+                    self.preview = Some(session);
+                    send(Event::Data(json!({"type":"preview","id":id,"url":url})));
+                }
+                return Ok(());
+            }
             Action::Desktop { .. }
             | Action::Close
             | Action::Browse { .. }
+            | Action::Collection { .. }
             | Action::Qualities { .. } => return Ok(()),
             Action::Add(spec) => {
                 let count = spec.urls.len();
@@ -334,6 +397,15 @@ impl Queue {
 
     fn schedule(&mut self) -> bool {
         let mut changed = false;
+        if !self.isolated && self.last_environment.elapsed() >= Duration::from_secs(5) {
+            let environment = Environment::detect();
+            changed = environment != self.environment;
+            self.environment = environment;
+            self.last_environment = Instant::now();
+        }
+        let (parallel, budget) = self.environment.limits(&self.settings);
+        let mut ready = Vec::new();
+        let now = now();
         for entry in &self.jobs {
             let mut j = entry.lock().unwrap();
             if let Some(task) = self.running.get_mut(&j.id) {
@@ -344,18 +416,28 @@ impl Queue {
                 }
                 continue;
             }
-            if self.running.len() >= self.settings.parallel
-                || j.status != Status::Queued
-                || j.scheduled > now()
-            {
-                continue;
+            if j.status == Status::Queued && j.scheduled <= now {
+                ready.push((std::cmp::Reverse(j.transfer.priority), entry.clone()));
             }
+        }
+        let slots = parallel.saturating_sub(self.running.len()).min(ready.len());
+        self.allocation.update(budget, self.running.len() + slots);
+        ready.sort_by_key(|(priority, _)| *priority);
+        for (_, entry) in ready.into_iter().take(slots) {
+            let mut j = entry.lock().unwrap();
+            let job_limiter = Arc::new(Limiter::default());
+            job_limiter
+                .limit
+                .store(j.transfer.bandwidth, Ordering::Relaxed);
             let transfer = Transfer {
-                client: self.client.clone(),
+                clients: self.clients.clone(),
                 job: entry.clone(),
                 connections: self.settings.connections,
                 adaptive: self.settings.adaptive,
                 limiter: self.limiter.clone(),
+                job_limiter: job_limiter.clone(),
+                allocation: self.allocation.clone(),
+                low_memory: self.settings.low_memory,
             };
             let token = CancellationToken::new();
             j.status = Status::Downloading;
@@ -368,6 +450,7 @@ impl Queue {
                     handle: tokio::spawn(transfer.run(token.clone())),
                     token,
                     sample: (Instant::now(), j.done),
+                    limiter: job_limiter,
                 },
             );
             changed = true;
@@ -404,6 +487,8 @@ impl Queue {
                     self.add(Add {
                         kind,
                         quality,
+                        media: Default::default(),
+                        transfer: Default::default(),
                         urls,
                         folder: self.settings.folder.clone(),
                         name: String::new(),

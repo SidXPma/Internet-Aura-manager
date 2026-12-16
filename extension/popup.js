@@ -177,18 +177,33 @@ $("formats").onclick = async () => {
     if (!reply?.ok) throw Error(reply?.error || "No resolutions found.");
     probed = url;
     $("quality").replaceChildren(new Option("Best", "0"));
-    for (const { value, width, height, fps } of reply.levels) {
+    for (const { value, width, height, fps, hdr, bytes } of reply.levels) {
       const option = new Option(value + "p", value);
-      option.title = width + " × " + height + (fps ? " · " + fps + " fps" : "");
+      option.title = [
+        width + " × " + height,
+        fps && fps + " fps",
+        hdr,
+        bytes && "~" + (bytes / 1048576).toFixed(1) + " MiB",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      option.textContent = [
+        value + "p",
+        fps && fps + " fps",
+        hdr,
+        bytes && "~" + (bytes / 1048576).toFixed(1) + " MiB",
+      ]
+        .filter(Boolean)
+        .join(" · ");
       $("quality").append(option);
     }
     button.textContent = "Refresh";
     status(
-      reply.levels.length +
+      (reply.levels.length || "No") +
         " resolutions · Best is " +
-        reply.levels[0].width +
+        (reply.levels[0]?.width || "—") +
         " × " +
-        reply.levels[0].height,
+        (reply.levels[0]?.height || "—"),
       true,
     );
   } catch (e) {

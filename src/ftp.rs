@@ -175,7 +175,7 @@ impl Transfer {
             }
             let mut begin = 0;
             while begin < n {
-                let count = self.limiter.allow(n - begin).await;
+                let count = self.allow(n - begin).await;
                 file.write_all(&buf[begin..begin + count])?;
                 pos += count as u64;
                 begin += count;

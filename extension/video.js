@@ -145,10 +145,21 @@
           if (!reply?.ok) throw Error(reply?.error || "Could not find resolutions");
           note.remove();
           const levels = reply.levels;
-          best.querySelector("span").textContent = levels[0].value + "p";
-          for (const { width, height, value, fps } of levels) {
+          best.querySelector("span").textContent = levels[0] ? levels[0].value + "p" : "";
+          for (const { width, height, value, fps, hdr, bytes } of levels) {
             const label = value + "p" + (value >= 4320 ? " · 8K" : value >= 2160 ? " · 4K" : "");
-            option(label, width + " × " + height + (fps ? " · " + fps + " fps" : ""), value);
+            option(
+              label,
+              [
+                width + " × " + height,
+                fps && fps + " fps",
+                hdr,
+                bytes && "~" + (bytes / 1048576).toFixed(1) + " MiB",
+              ]
+                .filter(Boolean)
+                .join(" · "),
+              value,
+            );
           }
           schedule();
         })

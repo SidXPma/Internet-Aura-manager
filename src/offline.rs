@@ -252,7 +252,7 @@ impl Transfer {
     pub async fn offline(&self, start: Url, site: bool) -> Result<()> {
         let file = self.stream_file(None, None)?;
         let mut archive = ZipWriter::new(file);
-        let client = Self::scoped_client(&start)?;
+        let client = self.scoped_client(&start)?;
         let mut pages = vec![(start.clone(), 0)];
         let mut seen = HashSet::from([start]);
         let mut images = Vec::new();

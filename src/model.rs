@@ -35,6 +35,10 @@ pub struct Settings {
     pub clipboard: bool,
     pub notifications: bool,
     pub updates: bool,
+    pub network_aware: bool,
+    pub respect_metered: bool,
+    pub low_memory: bool,
+    pub battery_saver: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +58,10 @@ impl Default for Settings {
             clipboard: false,
             notifications: true,
             updates: true,
+            network_aware: true,
+            respect_metered: true,
+            low_memory: false,
+            battery_saver: true,
         }
     }
 }
@@ -107,12 +115,62 @@ pub enum Kind {
     Site,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferOptions {
+    pub priority: Priority,
+    pub bandwidth: u32,
+    pub mirrors: Vec<String>,
+}
+impl TransferOptions {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.bandwidth <= 1_000_000,
+            "The download speed limit must be between 0 and 1,000,000 KiB/s."
+        );
+        ensure!(self.mirrors.len() <= 7, "Enter up to seven mirror URLs.");
+        for mirror in &self.mirrors {
+            ensure!(
+                mirror.len() <= 8192 && parse_url(mirror)?.scheme() != "ftp",
+                "Mirror URLs must use HTTP or HTTPS."
+            );
+        }
+        Ok(())
+    }
+    fn check_mirrors(&self, kind: Kind, url: &Url, expected: &str) -> Result<()> {
+        if self.mirrors.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            kind == Kind::File
+                && url.scheme() != "ftp"
+                && expected.len() == 64
+                && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Mirrors require a direct HTTP/HTTPS file and its published SHA-256 checksum."
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     #[serde(default)]
     pub kind: Kind,
     #[serde(default)]
     pub quality: u16,
+    #[serde(default)]
+    pub media: crate::media::Options,
+    #[serde(default)]
+    pub transfer: TransferOptions,
     #[serde(default)]
     pub units: usize,
     #[serde(default)]
@@ -146,6 +204,10 @@ pub struct Job {
 pub struct Add {
     #[serde(default)]
     pub quality: u16,
+    #[serde(default)]
+    pub media: crate::media::Options,
+    #[serde(default)]
+    pub transfer: TransferOptions,
     #[serde(default)]
     pub kind: Option<Kind>,
     pub urls: Vec<String>,
@@ -237,6 +299,12 @@ impl Add {
                     && self.expected.bytes().all(|c| c.is_ascii_hexdigit())),
             "Enter a 64-digit SHA-256 value"
         );
+        self.media.validate()?;
+        self.transfer.validate()?;
+        ensure!(
+            self.transfer.mirrors.is_empty() || self.urls.len() == 1,
+            "Add mirrors to one download at a time."
+        );
         let custom = !self.name.is_empty();
         ensure!(self.quality <= 32768, "Invalid video quality");
         ensure!(
@@ -249,8 +317,14 @@ impl Add {
                 let mut url = parse_url(input)?;
                 url.set_fragment(None);
                 let mut kind = self.kind.unwrap_or_else(|| {
-                    if url.scheme() != "ftp" && url.path().to_ascii_lowercase().ends_with(".m3u8") {
+                    if url.scheme() == "ftp" {
+                        return Kind::File;
+                    }
+                    let path = url.path().to_ascii_lowercase();
+                    if path.ends_with(".m3u8") {
                         Kind::Hls
+                    } else if path.ends_with(".mpd") {
+                        Kind::Video
                     } else {
                         Kind::File
                     }
@@ -267,13 +341,15 @@ impl Add {
                     kind == Kind::File || url.scheme() != "ftp",
                     "Offline pages and HLS require HTTP or HTTPS"
                 );
+                self.transfer.check_mirrors(kind, &url, &self.expected)?;
+                let ext = self.media.extension();
                 let name = if kind == Kind::Youtube && !custom {
                     format!(
-                        "YouTube-{}.mp4",
+                        "YouTube-{}.{ext}",
                         url.query().unwrap().trim_start_matches("v=")
                     )
                 } else if kind == Kind::Video && !custom {
-                    "Video.mp4".to_owned()
+                    format!("Video.{ext}")
                 } else if custom {
                     self.name.clone()
                 } else if matches!(kind, Kind::Site | Kind::Page) {
@@ -294,8 +370,8 @@ impl Add {
                 };
                 if matches!(kind, Kind::Youtube | Kind::Video) {
                     ensure!(
-                        name.to_ascii_lowercase().ends_with(".mp4"),
-                        "Choose a .mp4 filename for a video"
+                        name.to_ascii_lowercase().ends_with(&format!(".{ext}")),
+                        "Choose a .{ext} filename for this media download"
                     );
                 }
                 if matches!(kind, Kind::Site | Kind::Page) {
@@ -311,6 +387,8 @@ impl Add {
                     } else {
                         0
                     },
+                    media: self.media.clone(),
+                    transfer: self.transfer.clone(),
                     units: 0,
                     summary: String::new(),
                     id: Uuid::new_v4().to_string(),
@@ -394,7 +472,10 @@ impl State {
                     && j.folder.is_absolute(),
                 "Invalid path in saved queue"
             );
-            parse_url(&j.url)?;
+            let url = parse_url(&j.url)?;
+            j.media.validate()?;
+            j.transfer.validate()?;
+            j.transfer.check_mirrors(j.kind, &url, &j.expected)?;
             if j.status == Status::Downloading {
                 j.status = if state.settings.recovery {
                     Status::Queued
@@ -433,6 +514,8 @@ mod tests {
         let batch = Add {
             kind: None,
             quality: 0,
+            media: Default::default(),
+            transfer: Default::default(),
             urls: vec![
                 "https://example.org/one".into(),
                 "https://example.org/two".into(),

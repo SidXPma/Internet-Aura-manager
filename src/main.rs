@@ -2,9 +2,12 @@
 mod browser;
 mod ftp;
 mod hls;
+mod media;
 mod model;
 mod native;
 mod offline;
+mod performance;
+mod preview;
 mod queue;
 mod setup;
 mod transfer;
@@ -151,11 +154,21 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
         .with_download_started_handler(|_, _| false)
         .with_ipc_handler(
             move |req| match serde_json::from_str::<Action>(req.body()) {
+                Ok(Action::Collection { url }) => {
+                    let proxy = picker.clone();
+                    probe_runtime.spawn(async move {
+                        let response = match youtube::collection(&url).await {
+                            Ok(videos) => json!({"type":"collection","url":url,"videos":videos}),
+                            Err(e) => json!({"type":"collection","url":url,"error":e.to_string()}),
+                        };
+                        let _ = proxy.send_event(Notice::Data(response));
+                    });
+                }
                 Ok(Action::Qualities { url }) => {
                     let proxy = picker.clone();
                     probe_runtime.spawn(async move {
                         let answer = match youtube::qualities(&url).await {
-                            Ok(levels) => json!({"type":"qualities","url":url,"levels":levels}),
+                            Ok(info) => json!({"type":"qualities","url":url,"info":info}),
                             Err(err) => {
                                 json!({"type":"qualities","url":url,"error":err.to_string()})
                             }
