@@ -30,6 +30,13 @@ pub enum Event {
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum Action {
     Ready,
+    Repair {
+        id: String,
+        url: Option<String>,
+    },
+    Extracted {
+        id: String,
+    },
     Desktop {
         command: String,
         text: Option<String>,
@@ -171,6 +178,7 @@ impl Queue {
                 let j = j.lock().unwrap();
                 let mut v = serde_json::to_value(&*j).unwrap();
                 v["speed"] = json!(j.speed);
+                v["estimate"] = json!(j.estimate);
                 v["phase"] = json!(j.phase);
                 v["active"] = json!(j.active);
                 v
@@ -180,14 +188,49 @@ impl Queue {
                "browserPath":browser::folder(&self.root,false),"warning":self.notice,"environment":self.environment})
     }
 
-    fn add(&mut self, spec: Add) -> Result<()> {
+    fn add(&mut self, spec: Add) -> Result<usize> {
+        let candidates = spec.jobs()?;
+        let urls: std::collections::HashSet<_> =
+            candidates.iter().map(|j| j.url.as_str()).collect();
+        let mut history = HashMap::<String, Vec<Shared>>::new();
+        if !spec.allow_duplicate {
+            for old in &self.jobs {
+                let job = old.lock().unwrap();
+                if urls.contains(job.url.as_str()) {
+                    history
+                        .entry(job.url.clone())
+                        .or_default()
+                        .push(old.clone());
+                }
+            }
+        }
+        let mut pending = Vec::new();
+        for mut job in candidates {
+            crate::smart::apply_rule(&self.settings, &mut job)?;
+            if !spec.allow_duplicate
+                && (pending.iter().any(|old| crate::smart::duplicate(old, &job))
+                    || history.get(&job.url).is_some_and(|older| {
+                        older
+                            .iter()
+                            .any(|old| crate::smart::duplicate(&old.lock().unwrap(), &job))
+                    }))
+            {
+                continue;
+            }
+            pending.push(job);
+        }
+        let count = pending.len();
+        anyhow::ensure!(
+            count > 0,
+            "This download is already in the queue or was saved. Choose Download again to request another copy."
+        );
         let start = self.jobs.len();
-        self.jobs.extend(spec.jobs()?.into_iter().map(shared));
+        self.jobs.extend(pending.into_iter().map(shared));
         if let Err(e) = self.persist() {
             self.jobs.truncate(start);
             return Err(e);
         }
-        Ok(())
+        Ok(count)
     }
 
     fn find(&self, id: &str) -> Result<Shared> {
@@ -252,9 +295,72 @@ impl Queue {
             | Action::Collection { .. }
             | Action::Qualities { .. } => return Ok(()),
             Action::Add(spec) => {
-                let count = spec.urls.len();
-                self.add(spec)?;
-                send(Event::Data(json!({"type":"added","count":count})));
+                let requested = spec.urls.len();
+                let count = self.add(spec)?;
+                send(Event::Data(
+                    json!({"type":"added","count":count,"duplicates":requested-count}),
+                ));
+                return Ok(());
+            }
+            Action::Repair { id, url } => {
+                anyhow::ensure!(
+                    !self.running.contains_key(&id),
+                    "Pause this download before repairing it."
+                );
+                let job = self.find(&id)?;
+                let mut job = job.lock().unwrap();
+                anyhow::ensure!(
+                    matches!(job.status, Status::Paused | Status::Failed),
+                    "Repair is available for paused or failed transfers."
+                );
+                if let Some(url) = url.filter(|v| !v.trim().is_empty()) {
+                    anyhow::ensure!(
+                        job.kind == Kind::File && job.url.starts_with("http"),
+                        "Replace links for direct HTTP or HTTPS files."
+                    );
+                    let mut url = parse_url(&url)?;
+                    anyhow::ensure!(
+                        url.scheme() != "ftp",
+                        "Use an HTTP or HTTPS replacement link."
+                    );
+                    url.set_fragment(None);
+                    job.url = url.into();
+                    job.transfer.mirrors.clear();
+                    job.smart.refresh_url.clear();
+                    job.validator = None;
+                }
+                let reusable = job.validator.as_deref().is_some_and(|validator| {
+                    if !job.parts.is_empty() {
+                        return job.total.is_some_and(|size| job.resumable(size, validator));
+                    }
+                    job.partial()
+                        .symlink_metadata()
+                        .is_ok_and(|file| file.is_file() && file.len() >= job.done)
+                });
+                // The next request validates the remote identity even when the
+                // existing local checkpoint is structurally intact.
+                if !reusable {
+                    job.validator = None;
+                    job.parts.clear();
+                    job.done = 0;
+                    job.total = None;
+                    job.units = 0;
+                }
+                job.status = Status::Queued;
+                job.scheduled = 0;
+                job.recoveries = 0;
+                job.error.clear();
+                job.smart.start_when = crate::smart::StartWhen::Ready;
+                drop(job);
+                self.persist()?;
+                send(Event::Data(json!({"type":"repairQueued"})));
+                return Ok(());
+            }
+            Action::Extracted { id } => {
+                let job = self.find(&id)?;
+                let job = job.lock().unwrap();
+                let name = job.extracted.as_ref().context("No extracted folder")?;
+                open_folder(&job.folder.join(name))?;
                 return Ok(());
             }
             Action::Pause { id } => {
@@ -284,6 +390,7 @@ impl Queue {
                         if id.is_some() {
                             j.scheduled = 0;
                             j.recoveries = 0;
+                            j.smart.start_when = crate::smart::StartWhen::Ready;
                         }
                         j.error.clear();
                     }
@@ -364,6 +471,7 @@ impl Queue {
             let Ok(job) = self.find(id) else { continue };
             let mut j = job.lock().unwrap();
             j.speed = 0;
+            j.estimate = 0;
             j.phase.clear();
             j.active = 0;
             if j.status == Status::Complete {
@@ -406,24 +514,45 @@ impl Queue {
         let (parallel, budget) = self.environment.limits(&self.settings);
         let mut ready = Vec::new();
         let now = now();
+        let idle = self.running.is_empty();
         for entry in &self.jobs {
             let mut j = entry.lock().unwrap();
             if let Some(task) = self.running.get_mut(&j.id) {
                 let elapsed = task.sample.0.elapsed().as_secs_f64();
                 if elapsed >= 0.5 {
                     j.speed = (j.done.saturating_sub(task.sample.1) as f64 / elapsed) as u64;
+                    j.estimate = if j.speed == 0 || j.estimate == 0 {
+                        j.speed
+                    } else {
+                        j.estimate.saturating_mul(3).saturating_add(j.speed) / 4
+                    };
                     task.sample = (Instant::now(), j.done);
                 }
                 continue;
             }
-            if j.status == Status::Queued && j.scheduled <= now {
-                ready.push((std::cmp::Reverse(j.transfer.priority), entry.clone()));
+            let start = j.smart.start_when;
+            let ready_now = match start {
+                crate::smart::StartWhen::Ready => true,
+                crate::smart::StartWhen::Unmetered => self.isolated || self.environment.unmetered(),
+                crate::smart::StartWhen::Idle => idle,
+            };
+            if j.status == Status::Queued && j.scheduled <= now && ready_now {
+                ready.push((std::cmp::Reverse(j.transfer.priority), start, entry.clone()));
             }
         }
         let slots = parallel.saturating_sub(self.running.len()).min(ready.len());
         self.allocation.update(budget, self.running.len() + slots);
-        ready.sort_by_key(|(priority, _)| *priority);
-        for (_, entry) in ready.into_iter().take(slots) {
+        ready.sort_by_key(|(priority, ..)| *priority);
+        let mut started = 0;
+        for (_, start, entry) in ready {
+            if started == slots {
+                break;
+            }
+            // An idle-only transfer gets its own slot when the queue is empty.
+            if start == crate::smart::StartWhen::Idle && !self.running.is_empty() {
+                continue;
+            }
+            started += 1;
             let mut j = entry.lock().unwrap();
             let job_limiter = Arc::new(Limiter::default());
             job_limiter
@@ -455,6 +584,7 @@ impl Queue {
             );
             changed = true;
         }
+        self.allocation.update(budget, self.running.len());
         changed
     }
 
@@ -489,6 +619,8 @@ impl Queue {
                         quality,
                         media: Default::default(),
                         transfer: Default::default(),
+                        smart: Default::default(),
+                        allow_duplicate: false,
                         urls,
                         folder: self.settings.folder.clone(),
                         name: String::new(),

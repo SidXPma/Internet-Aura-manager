@@ -13,22 +13,23 @@
 <aside>
   <div class="brand"><!--LOGO--><div>Internet Aura<span>Manager</span></div></div>
   <nav aria-label="Downloads">
-    <h2>Library</h2><div id="library"></div>
-    <h2>File types</h2><div id="types"></div>
+    <h2 data-label="Library">Library</h2><div id="library"></div>
+    <h2 data-label="File types">File types</h2><div id="types"></div>
   </nav>
   <div class="side-foot">
-    <button data-cmd="browser"><i data-icon="puzzle"></i>Browser extension<span id="connected"></span></button>
-    <button data-cmd="prefs"><i data-icon="settings"></i>Settings</button>
+    <button data-cmd="browser"><i data-icon="puzzle"></i><span data-label="Browser extension">Browser extension</span><span id="connected"></span></button>
+    <button data-cmd="prefs"><i data-icon="settings"></i><span data-label="Settings">Settings</span></button>
     <div class="signature"><span>By Sidhant</span><span>v__VERSION__</span></div>
   </div>
 </aside>
 <main>
   <header>
-    <label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="Search downloads" placeholder="Search downloads"><kbd>Ctrl F</kbd></label>
+    <label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="Search downloads" data-aria="Search downloads" placeholder="Search downloads"><kbd id="searchKey">Ctrl F</kbd></label>
     <div class="space"></div>
+    <button class="square" data-cmd="palette" id="palette" data-aria="Command palette" aria-label="Command palette" title="Command palette"><i data-icon="gauge"></i></button>
     <button class="square" data-cmd="widget" id="widget" title="Floating progress widget" aria-label="Floating progress widget"><i data-icon="app-window"></i></button>
     <button class="square" data-cmd="theme" id="theme" aria-label="Switch theme"></button>
-    <button class="primary" data-cmd="add" id="addLink" title="Drop a link here or press Ctrl+N"><i data-icon="plus"></i>Add download</button>
+    <button class="primary" data-cmd="add" id="addLink" title="Drop a link here or press Ctrl+N"><i data-icon="plus"></i><span data-label="Add download">Add download</span></button>
   </header>
   <section class="bar">
     <h1 id="heading">All downloads</h1><span id="count">0</span>
@@ -38,6 +39,7 @@
     <button class="square" data-cmd="more" id="more" aria-label="More actions" title="More actions"><i data-icon="ellipsis"></i></button>
   </section>
   <div id="clipboardBanner" role="status" hidden><i data-icon="link-horizontal"></i><span class="ellipsis" id="clipName"></span><div class="space"></div><button data-cmd="acceptLink">Review link</button><button class="square" aria-label="Dismiss" data-cmd="dismissLink"><i data-icon="x"></i></button></div>
+  <section id="dashboard" data-aria="Download dashboard" aria-label="Download dashboard" hidden></section>
   <div id="warning" role="alert" hidden></div>
   <section class="empty" id="empty">
     <div id="art"><!--ART--></div>
@@ -46,12 +48,12 @@
     <button class="secondary" data-cmd="add" id="empty-action"><i data-icon="link-horizontal"></i>Add a link</button>
   </section>
   <section id="list" hidden>
-    <div class="row labels"><span>File name</span><span>Progress</span><span>Speed</span><span>Time left</span><span></span></div>
+    <div class="row labels"><span data-label="File name">File name</span><span data-label="Progress">Progress</span><span data-label="Speed">Speed</span><span data-label="Time left">Time left</span><span></span></div>
     <div id="rows"></div>
   </section>
   <footer>
     <span id="activity"></span>
-    <button data-cmd="speed" class="plain" title="Show transfer speed over the last minute"><span id="speed"></span>
+    <button data-cmd="speed" id="transferSpeed" class="plain" title="Show transfer speed over the last minute"><span id="speed"></span>
     <svg viewBox="0 0 92 24" width="92" height="24" id="spark" aria-label="Recent transfer speed"></svg></button>
     <div class="space"></div>
     <button class="plain" data-cmd="prefs" title="Bandwidth limit" id="limit"></button>
@@ -60,8 +62,9 @@
 </main>
 <div id="menu" hidden></div>
 <div id="drop" hidden><i data-icon="arrow-down-to-line"></i>Drop links to add downloads</div>
-<dialog id="dialog"><form id="form" method="dialog"></form></dialog>
+<dialog id="dialog" aria-labelledby="dialogTitle"><form id="form" method="dialog"></form></dialog>
 <div id="toast" role="status" hidden></div>
+<script>/*INTERFACE*/</script>
 <script>/*APP*/</script>
 </body>
 </html>

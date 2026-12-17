@@ -17,10 +17,10 @@ const btn = (cmd, text, image, cls = "secondary", extra = "") =>
   extra +
   ">" +
   (image ? icon(image) : "") +
-  text +
+  (text.includes("<") ? text : esc(t(text))) +
   "</button>";
 const square = (cmd, image, title) =>
-  btn(cmd, "", image, "square", 'aria-label="' + title + '" title="' + title + '"');
+  btn(cmd, "", image, "square", 'aria-label="' + esc(t(title)) + '" title="' + esc(t(title)) + '"');
 document.querySelectorAll("[data-icon]").forEach((i) => (i.outerHTML = icon(i.dataset.icon)));
 const statuses = {
   all: ["All downloads", "inbox"],
@@ -40,9 +40,15 @@ const types = {
   other: ["Other", "file", ""],
 };
 const filters = { ...statuses, ...types };
-const category = (name) =>
-  Object.keys(types).find((k) => types[k][2].split(" ").includes(name.split(".").pop().toLowerCase())) ||
-  "other";
+const categories = new Map(
+  Object.entries(types).flatMap(([key, [, , extensions]]) =>
+    extensions
+      .split(" ")
+      .filter(Boolean)
+      .map((ext) => [ext, key]),
+  ),
+);
+const category = (name) => categories.get(name.slice(name.lastIndexOf(".") + 1).toLowerCase()) || "other";
 const orders = ["Newest first", "Oldest first", "Name A–Z", "Largest first"];
 const rates = [],
   histories = new Map();
@@ -61,13 +67,15 @@ let jobs = [],
   selected = "",
   menuId = "",
   toastTimer,
-  environment = {};
+  environment = {},
+  menuAnchor,
+  micaApplied = false;
 const job = (id) => jobs.find((j) => j.id === id);
 const matches = (j, k) => k === "all" || j.status === k || category(j.name) === k;
 const canPreview = (j) => j?.status === "complete" && /\.(mp4|mkv|webm|mp3|flac|wav|aac|m4a)$/i.test(j.name);
 const active = (j) => ["downloading", "queued"].includes(j.status);
-const fmtDate = (t) =>
-  new Date(t * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const fmtDate = (time) =>
+  new Date(time * 1000).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 const pct = (j) => (j.status === "complete" ? 100 : j.total ? Math.min(100, (j.done * 100) / j.total) : 0);
 const future = (j) => j.scheduled > Date.now() / 1000;
 function bytes(n) {
@@ -87,8 +95,9 @@ function qualityLabel({ value, width, height, fps, hdr, bytes: estimate }) {
     .join(" · ");
 }
 function eta(j) {
-  if (!j.speed || !j.total || j.status !== "downloading") return "—";
-  const s = Math.ceil((j.total - j.done) / j.speed);
+  const rate = j.estimate ?? j.speed;
+  if (!rate || !j.total || j.done >= j.total || j.status !== "downloading") return "—";
+  const s = Math.ceil((j.total - j.done) / rate);
   return s < 60
     ? s + "s"
     : s < 3600
@@ -97,11 +106,11 @@ function eta(j) {
 }
 function toast(msg) {
   if ($("dialog").open) {
-    $("error").textContent = msg;
+    $("error").textContent = t(msg);
     $("error").hidden = false;
     return;
   }
-  $("toast").textContent = msg;
+  $("toast").textContent = t(msg);
   $("toast").hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => ($("toast").hidden = true), 3500);
@@ -113,6 +122,12 @@ function update(el, html) {
   }
 }
 function nav() {
+  const counts = { all: jobs.length };
+  for (const item of jobs) {
+    const group = category(item.name);
+    counts[group] = (counts[group] || 0) + 1;
+    counts[item.status] = (counts[item.status] || 0) + 1;
+  }
   for (const [id, group] of [
     ["library", statuses],
     ["types", types],
@@ -121,10 +136,10 @@ function nav() {
       $(id),
       Object.entries(group)
         .map(([k, [text, image]]) => {
-          const count = jobs.filter((j) => matches(j, k)).length;
+          const count = counts[k] || 0;
           return btn(
             "filter",
-            text + (count ? "<small>" + count + "</small>" : ""),
+            esc(t(text)) + (count ? "<small>" + count + "</small>" : ""),
             image,
             k === filter ? "active" : "",
             'data-value="' + k + '" aria-pressed="' + (k === filter) + '"',
@@ -134,11 +149,11 @@ function nav() {
     );
   }
   $("connected").className = connected ? "dot" : "";
-  $("heading").textContent = filters[filter][0];
-  $("order").textContent = orders[order];
+  $("heading").textContent = t(filters[filter][0]);
+  $("order").textContent = t(orders[order]);
   const running = jobs.some(active);
   $("bulk").hidden = !running && !jobs.some((j) => j.status === "paused");
-  update($("bulk"), running ? icon("pause") + "Pause all" : icon("play") + "Resume all");
+  update($("bulk"), running ? icon("pause") + t("Pause all") : icon("play") + t("Resume all"));
   update($("theme"), icon(settings.dark ? "sun" : "moon"));
   $("widget").setAttribute("aria-pressed", Boolean(settings.widget));
   $("theme").title = "Switch to " + (settings.dark ? "light" : "dark") + " theme";
@@ -146,9 +161,9 @@ function nav() {
 function footer() {
   const n = jobs.filter((j) => j.status === "downloading").length;
   const rate = jobs.reduce((s, j) => s + j.speed, 0);
-  update($("activity"), '<span class="dot"></span>' + (n ? n + " active" : "Ready"));
+  update($("activity"), '<span class="dot"></span>' + (n ? n + " " + t("Active").toLowerCase() : t("Ready")));
   update($("speed"), icon("arrow-down") + bytes(rate) + "/s");
-  update($("limit"), icon("gauge") + (settings.limit ? bytes(settings.limit * 1024) + "/s" : "Unlimited"));
+  update($("limit"), icon("gauge") + (settings.limit ? bytes(settings.limit * 1024) + "/s" : t("Unlimited")));
   const folder = settings.folder || "";
   update(
     $("destination"),
@@ -246,7 +261,14 @@ function file(j) {
 }
 function progress(j) {
   const k = j.status;
-  let label = icon(filters[k][1]) + filters[k][0];
+  let label = icon(filters[k][1]) + t(filters[k][0]);
+  if (k === "complete" && j.phase === "Extracting ZIP") label = icon("archive") + t("Extracting ZIP");
+  if (
+    k === "queued" &&
+    !future(j) &&
+    (j.smart?.start_when === "idle" || (j.smart?.start_when === "unmetered" && !environment.unmetered))
+  )
+    label = icon("clock") + t(j.smart.start_when === "idle" ? "Waiting for idle" : "Waiting for unmetered");
   if (k === "queued" && future(j))
     label = icon("clock") + (j.recoveries ? "Retry · " : "") + esc(fmtDate(j.scheduled));
   if (k === "downloading")
@@ -258,7 +280,7 @@ function progress(j) {
           " stream" +
           (j.active === 1 ? "" : "s")
         : (j.total && j.done && j.phase.startsWith("Downloading ") ? +pct(j).toFixed(1) + "% · " : "") +
-          esc(j.phase);
+          esc(t(j.phase));
   return (
     '<div class="progress ' +
     k +
@@ -288,10 +310,10 @@ function controls(j) {
 function render() {
   nav();
   footer();
+  drawDashboard();
   const term = $("search").value.trim().toLowerCase();
-  let shown = jobs.filter(
-    (j) => matches(j, filter) && (!term || [j.name, j.url].some((v) => v.toLowerCase().includes(term))),
-  );
+  const terms = term.split(/\s+/).filter(Boolean);
+  let shown = jobs.filter((j) => matches(j, filter) && (!terms.length || historyMatch(j, terms)));
   shown.sort(
     [
       (a, b) => b.created - a.created,
@@ -305,11 +327,9 @@ function render() {
   $("list").hidden = !shown.length;
   if (!shown.length) {
     const empty = filter === "all" && !term;
-    $("empty-title").textContent = empty
-      ? "No downloads yet"
-      : term
-        ? "No matches found"
-        : "Nothing here yet";
+    $("empty-title").textContent = t(
+      empty ? "No downloads yet" : term ? "No matches found" : "Nothing here yet",
+    );
     $("hint").innerHTML = empty
       ? "Drop a link here or press <kbd>Ctrl</kbd> <kbd>V</kbd> to paste one."
       : term
@@ -318,7 +338,7 @@ function render() {
     $("empty-action").dataset.cmd = empty ? "add" : "reset";
     update(
       $("empty-action"),
-      empty ? icon("link-horizontal") + "Add a link" : icon("inbox") + "All downloads",
+      empty ? icon("link-horizontal") + t("Add a link") : icon("inbox") + t("All downloads"),
     );
   }
   const parent = $("rows");
@@ -329,6 +349,7 @@ function render() {
         const el = document.createElement("div");
         el.className = "row item";
         el.tabIndex = 0;
+        el.setAttribute("aria-label", j.name);
         el.dataset.id = j.id;
         el.innerHTML =
           '<div style="min-width:0"></div><div></div><span></span><span></span><div class="row-actions"></div>';
@@ -348,8 +369,8 @@ function render() {
 function popup(title, content, actions = "", kind = "") {
   modal = kind;
   $("form").innerHTML =
-    "<h3>" +
-    esc(title) +
+    '<h3 id="dialogTitle">' +
+    esc(t(title)) +
     "</h3>" +
     square("cancel", "x", "Close").replace('class="square"', 'class="close square"') +
     content +
@@ -359,11 +380,11 @@ function popup(title, content, actions = "", kind = "") {
 }
 const cancel = () => btn("cancel", "Cancel", "", "plain");
 const submit = (label, image = "", cls = "primary") =>
-  '<button class="' + cls + '" type="submit">' + (image ? icon(image) : "") + label + "</button>";
+  '<button class="' + cls + '" type="submit">' + (image ? icon(image) : "") + esc(t(label)) + "</button>";
 function folderField(label) {
   return (
     "<label>" +
-    label +
+    esc(t(label)) +
     '<span class="folder-field"><input id="folder" required value="' +
     esc(settings.folder) +
     '">' +
@@ -437,25 +458,54 @@ function transferControls(policy = {}) {
 function transferPolicy() {
   return { priority: $("jobPriority").value, bandwidth: Number($("jobBandwidth").value) };
 }
-function add(urls = "", kind = "", quality = 0, media = null, policy = {}, hash = "") {
+function add(
+  urls = "",
+  kind = "",
+  quality = 0,
+  media = null,
+  policy = {},
+  hash = "",
+  smart = {},
+  again = false,
+) {
   popup(
     "Add download",
-    '<label>Save as<select id="kind"><option value="">Auto · file, YouTube, HLS or DASH</option><option value="video">Video or audio page</option><option value="file">Original file</option><option value="hls">HLS recording</option><option value="page">Offline page · ZIP</option><option value="site">Offline site · ZIP</option></select></label>' +
+    "<label>" +
+      t("Save as") +
+      '<select id="kind"><option value="">Auto · file, YouTube, HLS or DASH</option><option value="video">Video or audio page</option><option value="file">Original file</option><option value="hls">HLS recording</option><option value="page">Offline page · ZIP</option><option value="site">Offline site · ZIP</option></select></label>' +
       '<p class="small" id="modeHint" hidden></p>' +
-      '<label>Download links<textarea id="urls" required spellcheck="false" placeholder="One HTTP, HTTPS or anonymous FTP link per line">' +
+      "<label>" +
+      t("Download links") +
+      '<textarea id="urls" required spellcheck="false" placeholder="One HTTP, HTTPS or anonymous FTP link per line">' +
       esc(urls) +
       "</textarea></label>" +
-      '<label id="quality-field" hidden>Video quality<span class="folder-field"><select id="quality"><option value="0">Best available</option></select><button type="button" data-cmd="qualities" class="secondary" id="probe">Check quality</button></span></label>' +
+      '<label id="quality-field" hidden>' +
+      t("Video quality") +
+      '<span class="folder-field"><select id="quality"><option value="0">Best available</option></select><button type="button" data-cmd="qualities" class="secondary" id="probe">' +
+      t("Check quality") +
+      "</button></span></label>" +
       mediaFields() +
       '<button type="button" data-cmd="collection" class="secondary" id="loadCollection" hidden>Load YouTube playlist or channel</button><div id="collection" hidden></div>' +
       '<label id="single">Filename <span class="muted small">· optional</span><input id="name" placeholder="Name automatically" maxlength="112"></label>' +
-      folderField("Save to") +
+      folderField(t("Save to")) +
       '<details id="transferSettings"><summary>Transfer settings</summary>' +
       transferControls(policy) +
       '<label id="mirrorField">Mirror URLs <span class="small">· one per line</span><textarea id="mirrors" spellcheck="false" placeholder="Up to seven HTTP or HTTPS sources for the same file">' +
       esc(policy.mirrors?.join("\n")) +
       "</textarea></label>" +
       '<p class="small" id="mirrorHint">Enter the published SHA-256 below to use mirrors. Aura checks the completed file before saving it.</p>' +
+      "<label>" +
+      t("Start when") +
+      '<select id="startWhen">' +
+      startOptions(smart.start_when) +
+      "</select></label>" +
+      '<label id="refreshField">' +
+      t("Refresh URL") +
+      '<input id="refreshUrl" type="url" value="' +
+      esc(smart.refresh_url) +
+      '" placeholder="https://…"></label>' +
+      inlineCheck("extractZip", "Extract finished ZIP files", smart.extract_zip) +
+      inlineCheck("allowDuplicate", "Allow another copy", again) +
       '<label>Start time <span class="small">· leave blank to start now</span><input type="datetime-local" id="schedule"></label>' +
       '<label id="hash-label">SHA-256 checksum <span class="small">· optional</span><input id="hash" maxlength="64" placeholder="Expected hash" value="' +
       esc(hash) +
@@ -464,7 +514,7 @@ function add(urls = "", kind = "", quality = 0, media = null, policy = {}, hash 
     "add",
   );
   $("kind").value = kind === "youtube" ? "video" : kind;
-  if (policy.mirrors?.length) $("transferSettings").open = true;
+  if (policy.mirrors?.length || again) $("transferSettings").open = true;
   if (media) {
     $("mediaFormat").value = media.format;
     $("subtitleLanguages").value = media.subtitles.join(", ");
@@ -503,7 +553,8 @@ function add(urls = "", kind = "", quality = 0, media = null, policy = {}, hash 
           !video &&
           (mode === "file" || (!mode && !/\.m3u8(?:[?#]|$)/i.test(links()[0] || ""))) &&
           /^https?:/i.test(links()[0] || "");
-        $("mirrorField").hidden = $("mirrorHint").hidden = !mirrorsAllowed;
+        $("mirrorField").hidden = $("mirrorHint").hidden = $("refreshField").hidden = !mirrorsAllowed;
+        $("refreshUrl").disabled = !mirrorsAllowed;
         $("quality-field").hidden = !video;
         $("mediaOptions").hidden = !video;
         $("mediaOptions")
@@ -554,7 +605,7 @@ function add(urls = "", kind = "", quality = 0, media = null, policy = {}, hash 
             : "Name automatically";
         $("single").hidden = $("hash-label").hidden = n > 1;
         $("form").querySelector("[type=submit]").textContent =
-          ($("schedule").value ? "Schedule" : "Download") + (n > 1 ? " " + n + " files" : "");
+          t($("schedule").value ? "Schedule" : "Download") + (n > 1 ? " " + n + " files" : "");
       };
   for (const id of ["mediaFormat", "subtitleLanguages", "embedSubtitles", "thumbnail", "metadata"])
     $(id).addEventListener("input", $("urls").oninput);
@@ -592,8 +643,8 @@ function choice(key, title, hint = "", disabled = false) {
     (settings[key] ? "checked " : "") +
     (disabled ? "disabled" : "") +
     "><span>" +
-    title +
-    (hint ? "<small>" + hint + "</small>" : "") +
+    esc(t(title)) +
+    (hint ? "<small>" + esc(t(hint)) + "</small>" : "") +
     "</span></label>"
   );
 }
@@ -610,7 +661,7 @@ function prefs() {
   popup(
     "Settings",
     '<div class="tabs">' +
-      ["Downloads", "Desktop", "Updates", "Performance"]
+      ["Downloads", "Desktop", "Updates", "Performance", "Appearance"]
         .map((tab, i) => btn("tab", tab, "", "", 'data-tab="' + i + '" aria-pressed="' + (i === 0) + '"'))
         .join("") +
       "</div>" +
@@ -635,8 +686,13 @@ function prefs() {
         "Recover interrupted downloads",
         "Retry temporary failures and restart interrupted jobs on launch.",
       ) +
+      "<div>" +
+      btn("rules", "Website rules", "link-horizontal") +
+      "</div>" +
       '</section><section class="preferences" hidden>' +
-      '<label>Appearance<select id="appearance"><option>Light</option><option ' +
+      "<label>" +
+      t("Appearance") +
+      '<select id="appearance"><option>Light</option><option ' +
       (settings.dark ? "selected" : "") +
       ">Dark</option></select></label>" +
       choice(
@@ -700,6 +756,8 @@ function prefs() {
         "Low-memory mode",
         "Use smaller verification buffers and fetch one HLS segment at a time for new transfers.",
       ) +
+      '</section><section class="preferences" hidden>' +
+      interfaceFields() +
       "</section>",
     cancel() + submit("Save settings"),
     "prefs",
@@ -774,39 +832,32 @@ function showDetails() {
     if (j.status === "downloading") fields.push(["Speed", bytes(j.speed) + "/s"], ["Time left", eta(j)]);
   }
   if (j.expected) fields.push(["SHA-256", j.expected]);
-  const lanes = j.parts.length
-    ? '<div class="segments">' +
-      [...j.parts]
-        .sort((a, b) => a.start - b.start)
-        .map(
-          (p) =>
-            '<div style="flex:' +
-            (p.end - p.start) +
-            ";--pct:" +
-            (100 * (p.next - p.start)) / (p.end - p.start) +
-            '%"></div>',
-        )
-        .join("") +
-      "</div>"
-    : "";
+  const seconds =
+    j.status === "downloading" && j.estimate && j.total > j.done
+      ? Math.ceil((j.total - j.done) / j.estimate)
+      : 0;
+  if (seconds > 0 && seconds < 30 * 86400)
+    fields.push(["Expected finish", fmtDate(Date.now() / 1000 + seconds)]);
+  showSegments(j);
   update(
     $("detail-meta"),
     file(j) +
       progress(j) +
-      lanes +
       (histories.has(j.id) || j.status === "downloading" ? chart(histories.get(j.id) || [], j.speed) : "") +
       (j.error ? '<div class="error">' + esc(j.error) + "</div>" : "") +
       "<dl>" +
-      fields.map(([name, value]) => "<dt>" + name + "</dt><dd>" + esc(value) + "</dd>").join("") +
+      fields.map(([name, value]) => "<dt>" + esc(t(name)) + "</dt><dd>" + esc(value) + "</dd>").join("") +
       "</dl>",
   );
   update(
     $("detail-actions"),
     btn("copy", "Copy link", "copy", "plain") +
       (j.status !== "complete" ? btn("jobPolicy", "Transfer settings", "gauge", "plain") : "") +
+      (["paused", "failed"].includes(j.status) ? btn("repair", "Repair", "rotate-cw", "plain") : "") +
       '<div class="space"></div>' +
       (j.status === "complete"
-        ? (canPreview(j) ? btn("preview", "Preview", "play") : "") +
+        ? (j.extracted ? btn("extracted", "Open extracted files", "folder-open", "plain") : "") +
+          (canPreview(j) ? btn("preview", "Preview", "play") : "") +
           btn("reveal", "Show in folder", "folder-open", "primary")
         : active(j)
           ? btn("pause", "Pause", "pause")
@@ -817,7 +868,10 @@ function detail(id) {
   selected = id;
   popup(
     "Download details",
-    '<div id="detail-meta"></div><div class="actions" id="detail-actions"></div>',
+    '<div id="detail-meta"></div><section id="detail-segments" hidden><label>' +
+      t("Segments") +
+      '<select id="segmentIndex"></select></label>' +
+      '<div id="segmentLanes" class="segments" aria-hidden="true"></div><p id="segmentReadout" class="small"></p></section><div class="actions" id="detail-actions"></div>',
     "",
     "detail",
   );
@@ -839,6 +893,7 @@ function confirmRemove(id) {
 }
 function menu(anchor, items, id) {
   menuId = id;
+  menuAnchor = anchor;
   const el = $("menu");
   el.hidden = false;
   el.innerHTML = items.join("");
@@ -895,6 +950,52 @@ document.addEventListener("click", async (e) => {
       );
       drawMonitor();
       break;
+    case "focusSearch":
+      $("search").focus();
+      break;
+    case "palette":
+      showPalette();
+      break;
+    case "runCommand":
+      runCommand(b.dataset.action);
+      break;
+    case "stats":
+      showStats();
+      break;
+    case "dashboard": {
+      const cfg = interfaceOptions();
+      send("settings", { settings: { ...settings, interface: { ...cfg, dashboard: !cfg.dashboard } } });
+      break;
+    }
+    case "rules":
+      editRules();
+      break;
+    case "ruleAdd":
+      $("siteRules").insertAdjacentHTML("beforeend", ruleRow());
+      $("siteRules").lastElementChild.querySelector("input").focus();
+      break;
+    case "ruleDelete":
+      b.closest("fieldset").remove();
+      break;
+    case "repair":
+      selected = id;
+      popup(
+        "Repair download",
+        "<p>" +
+          t("Aura checks the saved ranges and restarts from zero when they cannot be reused.") +
+          "</p>" +
+          (j.kind === "file" && j.url.startsWith("http")
+            ? "<label>" +
+              t("Replacement URL") +
+              '<input id="repairUrl" type="url" placeholder="https://…"></label>'
+            : ""),
+        cancel() + submit("Repair"),
+        "repair",
+      );
+      break;
+    case "extracted":
+      send("extracted", { id });
+      break;
     case "jobPolicy":
       if (j) {
         selected = id;
@@ -946,9 +1047,18 @@ document.addEventListener("click", async (e) => {
     case "prefs":
       prefs();
       break;
-    case "theme":
-      send("settings", { settings: { ...settings, dark: !settings.dark } });
+    case "theme": {
+      const cfg = interfaceOptions();
+      const oled = cfg.material === "oled";
+      send("settings", {
+        settings: {
+          ...settings,
+          dark: !oled && !settings.dark,
+          interface: { ...cfg, material: oled ? "solid" : cfg.material },
+        },
+      });
       break;
+    }
     case "browser":
       browser();
       break;
@@ -981,7 +1091,7 @@ document.addEventListener("click", async (e) => {
       confirmRemove(null);
       break;
     case "again":
-      add(j.url, j.kind, j.quality, j.media, j.transfer, j.expected);
+      add(j.url, j.kind, j.quality, j.media, j.transfer, j.expected, j.smart, true);
       break;
     case "copy": {
       const text = document.createElement("textarea");
@@ -1019,6 +1129,9 @@ document.addEventListener("click", async (e) => {
     case "more":
       menu(b, [
         btn("speed", "Transfer speed", "gauge", ""),
+        btn("stats", "Statistics", "gauge", ""),
+        btn("dashboard", "Show dashboard", "app-window", ""),
+        btn("rules", "Website rules", "link-horizontal", ""),
         btn("reveal", "Open downloads", "folder-open", ""),
         btn("resume", "Resume paused", "play", "", jobs.some((j) => j.status === "paused") ? "" : "disabled"),
         btn(
@@ -1040,6 +1153,8 @@ document.addEventListener("click", async (e) => {
           j.status !== "complete" ? btn("jobPolicy", "Transfer settings", "gauge", "") : "",
           canPreview(j) ? btn("preview", "Preview", "play", "") : "",
           btn("copy", "Copy link", "copy", ""),
+          j.extracted ? btn("extracted", "Open extracted files", "folder-open", "") : "",
+          ["paused", "failed"].includes(j.status) ? btn("repair", "Repair download", "rotate-cw", "") : "",
           j.status === "queued" ? btn("resume", "Start next", "play", "") : "",
           ["complete", "failed"].includes(j.status) ? btn("again", "Download again", "rotate-cw", "") : "",
           btn(
@@ -1082,8 +1197,18 @@ $("form").onsubmit = (e) => {
       name: urls.length === 1 ? $("name").value.trim() : "",
       expected: urls.length === 1 ? $("hash").value.trim() : "",
       scheduled,
+      allow_duplicate: $("allowDuplicate").checked,
+      smart: {
+        start_when: $("startWhen").value,
+        extract_zip: $("extractZip").checked,
+        refresh_url: $("refreshUrl").disabled ? "" : $("refreshUrl").value.trim(),
+      },
     });
     $("form").querySelector("[type=submit]").disabled = true;
+  } else if (modal === "rules") {
+    send("settings", { settings: { ...settings, rules: readRules() } });
+  } else if (modal === "repair") {
+    send("repair", { id: selected, url: $("repairUrl")?.value || null });
   } else if (modal === "jobPolicy") {
     send("transferPolicy", { id: selected, ...transferPolicy() });
   } else if (modal === "prefs") {
@@ -1096,6 +1221,7 @@ $("form").onsubmit = (e) => {
         parallel: +$("parallel").value,
         connections: +$("connections").value,
         dark: $("appearance").value === "Dark",
+        interface: readInterface(),
       },
     });
   } else {
@@ -1117,13 +1243,29 @@ $("dialog").addEventListener("click", (e) => {
 $("search").oninput = render;
 $("rows").onscroll = () => ($("menu").hidden = true);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") $("menu").hidden = true;
-  if (modal) return;
-  if (e.key === "Enter" && e.target.matches(".item")) detail(e.target.dataset.id);
-  if (e.ctrlKey && ["n", "f"].includes(e.key.toLowerCase())) {
+  if (!$("menu").hidden && e.key === "Escape") {
+    $("menu").hidden = true;
+    menuAnchor?.focus();
     e.preventDefault();
-    if (e.key === "n") add();
-    else $("search").focus();
+    return;
+  }
+  if (e.target.closest("#menu") && ["ArrowDown", "ArrowUp"].includes(e.key)) {
+    e.preventDefault();
+    const choices = [...$("menu").querySelectorAll("button:enabled")];
+    const index = choices.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1);
+    choices[(index + choices.length) % choices.length]?.focus();
+    return;
+  }
+  if (modal) return;
+  if (e.target.matches(".item") && ["Enter", " "].includes(e.key)) {
+    e.preventDefault();
+    detail(e.target.dataset.id);
+  } else if (e.target.matches(".item") && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+    e.preventDefault();
+    e.target.querySelector("[data-cmd=rowMenu]").click();
+    $("menu").querySelector("button:enabled")?.focus();
+  } else {
+    globalShortcut(e);
   }
 });
 document.addEventListener("paste", (e) => {
@@ -1194,9 +1336,11 @@ window.receive = (data) => {
       installed = !!data.installed;
       trayAvailable = !!data.trayAvailable;
       ({ jobs, settings, connected, browserPath } = data);
+      micaApplied = Boolean(data.micaApplied);
+      applyAppearance();
       environment = data.environment || {};
       if ($("networkStatus")) $("networkStatus").textContent = networkStatus();
-      document.documentElement.dataset.theme = settings.dark ? "dark" : "light";
+
       if (!settings.clipboard && clipLink) dismissLink();
       if (settings.clipboard && data.clipboardReady === false)
         data.warning ||= "Clipboard monitoring is unavailable.";
@@ -1281,17 +1425,24 @@ window.receive = (data) => {
     case "added":
       $("dialog").close();
       reset();
-      toast(data.count === 1 ? "Download added" : data.count + " downloads added");
+      toast(
+        (data.count === 1 ? t("Download added") : data.count + " " + t("downloads added")) +
+          (data.duplicates ? " · " + data.duplicates + " " + t("duplicates skipped") : ""),
+      );
       break;
     case "folder":
       if ($("folder") && modal) $("folder").value = data.path;
+      break;
+    case "repairQueued":
+      if (modal === "repair") $("dialog").close();
+      toast(t("Repair queued"));
       break;
     case "policySaved":
       if (modal === "jobPolicy") $("dialog").close();
       toast("Transfer settings saved");
       break;
     case "saved":
-      if (modal === "prefs") {
+      if (modal === "prefs" || modal === "rules") {
         $("dialog").close();
         toast("Settings saved");
       }

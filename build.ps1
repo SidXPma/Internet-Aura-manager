@@ -46,7 +46,7 @@ try {
 
     # Package this project alone, even inside a larger checkout.
     $source = @('.gitattributes','CONTRIBUTING.md','TODO.md','.github/workflows/release.yml','.github/ISSUE_TEMPLATE/feature.yml','tests/packages.ps1','.gitignore','.github/workflows/windows.yml','.github/ISSUE_TEMPLATE/bug.yml','README.md','CHANGELOG.md','Cargo.toml','Cargo.lock','build.rs','build.ps1','Install-VideoTools.ps1') + $guide
-    $source += @('ui/widget.html','ui/app.js','ui/aura.ico','ui/index.html','ui/empty.svg','ui/icons.svg','ui/logo.png','ui/style.css')
+    $source += @('ui/widget.html','ui/app.js','ui/interface.js','ui/aura.ico','ui/index.html','ui/empty.svg','ui/icons.svg','ui/logo.png','ui/style.css')
     $source += $assets | Where-Object { $_ -ne 'icon.png' } | ForEach-Object { "extension/$_" }
     $source += Get-ChildItem -LiteralPath src -File -Filter '*.rs' | ForEach-Object { "src/$($_.Name)" }
     $source += Get-ChildItem -LiteralPath tests -File -Filter '*.cjs' | ForEach-Object { "tests/$($_.Name)" }

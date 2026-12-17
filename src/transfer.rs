@@ -156,6 +156,13 @@ impl Source {
     }
 }
 
+fn expired(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::status)
+        .is_some_and(|s| matches!(s.as_u16(), 401 | 403 | 410))
+}
+
 fn ranged(response: &Response) -> Option<(u64, String)> {
     if response.status() != StatusCode::PARTIAL_CONTENT || !identity(response) {
         return None;
@@ -524,13 +531,14 @@ impl Transfer {
     }
 
     async fn attempt(&self) -> Result<()> {
-        let (url, kind, mirrors, expected) = {
+        let (url, kind, mirrors, expected, refresh) = {
             let j = self.job.lock().unwrap();
             (
                 j.url.clone(),
                 j.kind,
                 j.transfer.mirrors.clone(),
                 j.expected.clone(),
+                j.smart.refresh_url.clone(),
             )
         };
         match kind {
@@ -542,26 +550,47 @@ impl Transfer {
             Kind::File if url.starts_with("ftp:") => return self.ftp(parse_url(&url)?).await,
             Kind::File => {}
         }
+        let result = if mirrors.is_empty() {
+            self.http_file(&url).await
+        } else {
+            self.mirrored(&url, mirrors, &expected).await
+        };
+        match result {
+            Err(error) if !refresh.is_empty() && expired(&error) => {
+                self.job.lock().unwrap().phase = "Refreshing link".into();
+                self.http_file(&refresh).await
+            }
+            result => result,
+        }
+    }
+
+    async fn http_file(&self, url: &str) -> Result<()> {
         let request = || {
             self.clients
                 .direct
-                .get(&url)
+                .get(url)
                 .header(ACCEPT_ENCODING, "identity")
         };
-        if !mirrors.is_empty() {
-            return self.mirrored(&url, mirrors, &expected).await;
-        }
         let probe = request().header(RANGE, "bytes=0-0").send().await?;
         if probe.status() == StatusCode::OK {
             return self.single(probe).await;
         }
         if let Some((size, tag)) = ranged(&probe) {
-            self.prepare(probe.headers(), Some(size), Some(&tag))?;
+            let identity = Sha256::new()
+                .chain_update(probe.url().as_str())
+                .chain_update([0])
+                .chain_update(tag.as_bytes())
+                .finalize();
+            self.prepare(
+                probe.headers(),
+                Some(size),
+                Some(&format!("http:{identity:x}")),
+            )?;
             // Consume only the advertised one-byte probe before reusing its connection.
             if probe.content_length() == Some(1) {
                 let _ = probe.bytes().await;
             }
-            let sources = [Source::new(url.clone(), tag)];
+            let sources = [Source::new(url.to_owned(), tag)];
             match self.parallel(&sources, size).await {
                 Err(e) if e.is::<UnsupportedRange>() => {}
                 result => return result,
@@ -931,24 +960,38 @@ impl Transfer {
             }
         }
         mark_internet(&path);
-        let mut j = self.job.lock().unwrap();
-        publish(&mut j, &path)?;
-        if j.kind == Kind::File && j.summary.starts_with("Server busy") {
-            j.summary = format!(
-                "Server limit detected · Finished with up to {} connections",
-                self.connections
-            );
+        let extraction = {
+            let mut j = self.job.lock().unwrap();
+            publish(&mut j, &path)?;
+            if j.kind == Kind::File && j.summary.starts_with("Server busy") {
+                j.summary = format!(
+                    "Server limit detected · Finished with up to {} connections",
+                    self.connections
+                );
+            }
+            j.status = Status::Complete;
+            j.finished = now();
+            j.parts.clear();
+            j.validator = None;
+            (j.smart.extract_zip && j.name.to_ascii_lowercase().ends_with(".zip"))
+                .then(|| j.folder.join(&j.name))
+        };
+        if let Some(archive) = extraction {
+            self.job.lock().unwrap().phase = "Extracting ZIP".into();
+            let result = crate::smart::extract_zip(&archive).await;
+            let mut j = self.job.lock().unwrap();
+            match result {
+                Ok(name) => j.extracted = Some(name),
+                Err(e) => j.summary = format!("ZIP saved. Extraction skipped: {e}"),
+            }
+            j.phase.clear();
         }
-        j.status = Status::Complete;
-        j.finished = now();
-        j.parts.clear();
-        j.validator = None;
         Ok(())
     }
 }
 
 #[cfg(windows)]
-fn mark_internet(path: &Path) {
+pub(crate) fn mark_internet(path: &Path) {
     let mut zone = path.as_os_str().to_owned();
     zone.push(":Zone.Identifier");
     // Some removable media do not support alternate data streams.

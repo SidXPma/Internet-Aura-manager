@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod appearance;
 mod browser;
 mod ftp;
 mod hls;
@@ -10,6 +11,7 @@ mod performance;
 mod preview;
 mod queue;
 mod setup;
+mod smart;
 mod transfer;
 mod updates;
 mod widget;
@@ -104,7 +106,7 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
     }
     let state = model::State::load(&root)?;
     let mut settings = state.settings.clone();
-    let dark = settings.dark;
+    let dark = settings.dark || settings.interface.material == appearance::Material::Oled;
     let queue = Queue::new(root.clone(), state)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -138,6 +140,7 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
         .replace("__VERSION__", env!("CARGO_PKG_VERSION"))
         .replace("<!--ART-->", include_str!("../ui/empty.svg"))
         .replace("<!--ICONS-->", include_str!("../ui/icons.svg"))
+        .replace("/*INTERFACE*/", include_str!("../ui/interface.js"))
         .replace("/*APP*/", include_str!("../ui/app.js"))
         .replace("__THEME__", if dark { "dark" } else { "light" });
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -224,6 +227,11 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
         });
     }
     let mut explained = false;
+    let mut mica_applied = appearance::mica(
+        &window,
+        &web,
+        settings.interface.material == appearance::Material::Mica,
+    );
     events.run(move |event, target, flow| {
         let _hold = &lock;
         *flow = ControlFlow::Wait;
@@ -364,14 +372,26 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                     && let Ok(next) =
                         serde_json::from_value::<model::Settings>(data["settings"].clone())
                 {
-                    if settings.dark != next.dark {
-                        window.set_theme(theme(next.dark));
+                    if settings.dark != next.dark
+                        || settings.interface.material != next.interface.material
+                    {
+                        window.set_theme(theme(
+                            next.dark || next.interface.material == appearance::Material::Oled,
+                        ));
                     }
                     if settings.updates && !next.updates {
                         updater.disable();
                         status("Automatic updates disabled.".into());
                     }
+                    if settings.interface.material != next.interface.material {
+                        mica_applied = appearance::mica(
+                            &window,
+                            &web,
+                            next.interface.material == appearance::Material::Mica,
+                        );
+                    }
                     settings = next;
+                    data["micaApplied"] = json!(mica_applied);
                     data["trayAvailable"] = json!(tray.available);
                     data["installed"] = json!(installed);
                     data["welcome"] = json!(std::mem::take(&mut welcome));

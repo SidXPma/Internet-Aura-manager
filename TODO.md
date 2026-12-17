@@ -37,31 +37,33 @@ The Windows performance test checks mirror selection, failover, checksums, disk 
 
 ## 3. Smart Features
 
-- [ ] Automatic categorization
-- [ ] Filename cleanup
-- [ ] Duplicate detection
-- [ ] Expired-link refresh
-- [ ] History search
-- [ ] Per-website rules
-- [ ] Network-aware scheduling
-- [ ] Archive extraction
-- [ ] Broken download repair
-- [ ] Completion predictions
+- [x] Automatic categorization
+- [x] Filename cleanup
+- [x] Duplicate detection
+- [x] Expired HTTP link refresh using a configured URL
+- [x] History search
+- [x] Per-website rules
+- [x] Network-aware scheduling
+- [x] Opt-in ZIP extraction
+- [x] Broken download repair
+- [x] Completion predictions
 
 ## 4. UI & Experience
 
-- [ ] Glass and Windows 11 Mica themes
-- [ ] OLED black theme
-- [ ] Accent colors
-- [ ] Animations and transitions
-- [ ] Compact and detailed views
-- [ ] Interactive segment visualization
-- [ ] Customizable dashboard
-- [ ] Statistics and analytics
-- [ ] Ctrl+K command palette
-- [ ] Custom shortcuts
-- [ ] Multilingual interface
-- [ ] Accessibility
+- [x] Glass and Windows 11 Mica themes
+- [x] OLED black theme
+- [x] Accent colors
+- [x] Animations and transitions
+- [x] Compact and detailed views
+- [x] Interactive segment visualization
+- [x] Customizable dashboard
+- [x] Statistics and analytics
+- [x] Ctrl+K command palette
+- [x] Custom shortcuts
+- [x] English and Spanish interface labels
+- [x] Accessibility
+
+Batch 3 and 4 workflows run in the existing Windows desktop harness. Mica uses the native Windows backdrop when available. Spanish covers the main interface and controls, with some help text and diagnostics in English.
 
 ## 5. Browser Integration
 

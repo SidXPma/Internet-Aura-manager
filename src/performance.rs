@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     NetworkManagement::IpHelper::{GetBestInterface, GetIfEntry2, IF_TYPE_IEEE80211, MIB_IF_ROW2},
     Networking::WinSock::{
         NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityCostHintFixed,
-        NetworkConnectivityCostHintVariable,
+        NetworkConnectivityCostHintUnrestricted, NetworkConnectivityCostHintVariable,
     },
     Storage::FileSystem::{
         FILE_ALLOCATION_INFO, FileAllocationInfo, GetDiskFreeSpaceExW, SetFileInformationByHandle,
@@ -56,9 +56,13 @@ fn connectivity_hint() -> Option<NL_NETWORK_CONNECTIVITY_HINT> {
 pub struct Environment {
     wifi: bool,
     metered: bool,
+    unmetered: bool,
     saver: bool,
 }
 impl Environment {
+    pub fn unmetered(self) -> bool {
+        self.unmetered
+    }
     pub fn detect() -> Self {
         // These calls read local routing, connectivity cost and power status.
         // GetBestInterface resolves a route without sending a network request.
@@ -72,7 +76,8 @@ impl Environment {
             } else {
                 false
             };
-            let metered = connectivity_hint().is_some_and(|hint| {
+            let hint = connectivity_hint();
+            let metered = hint.is_some_and(|hint| {
                 hint.Roaming
                     || hint.OverDataLimit
                     || hint.ConnectivityCost == NetworkConnectivityCostHintFixed
@@ -82,6 +87,10 @@ impl Environment {
             Self {
                 wifi,
                 metered,
+                unmetered: !metered
+                    && hint.is_some_and(|hint| {
+                        hint.ConnectivityCost == NetworkConnectivityCostHintUnrestricted
+                    }),
                 saver,
             }
         }

@@ -33,7 +33,7 @@
 
 ## Start here
 
-The Video & Media and Performance batches are available in source builds from `main`. The installer linked here is the latest published release.
+The installer linked here is the latest published release. See the [roadmap](TODO.md) for features available in newer source builds.
 
 Download [Windows Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-Setup.exe) and [SHA256SUMS.txt](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/SHA256SUMS.txt) from the same [release](https://github.com/SidXPma/Internet-Aura-manager/releases). The installer and portable app are unsigned. Both need Windows x64 and Microsoft Edge WebView2. If you use v0.3.0, exit the old version and run Setup once. Your saved queue and settings carry over.
 
@@ -168,6 +168,22 @@ With the Chrome bridge registered to a copy installed under `%LOCALAPPDATA%\Prog
 ## Roadmap
 
 See the [feature checklist](TODO.md) for the planned batches.
+
+## Queue rules and recovery
+
+- Aura categorizes files by extension and cleans up URL and server filenames. The search field matches names, links, folders and descriptions. Use filters such as `host:example.com type:archives status:complete`.
+- The queue skips matching downloads that are already listed or still on disk. Choose **Download again** or enable **Allow another copy** for an intentional duplicate.
+- **Website rules** set default folders, priorities, speed limits, scheduling conditions and ZIP extraction. Rules match the hostname and its subdomains. The most specific rule wins.
+- In **Transfer settings**, choose a start time and optionally wait for an unmetered connection or an idle Aura queue. The unmetered option waits until Windows reports an unrestricted connection. **Start next** overrides the wait for the selected transfer.
+- For direct HTTP or HTTPS files, add a stable **Refresh URL** to try when the original link returns HTTP 401, 403 or 410. For a failed or paused transfer, **Repair download** checks the saved checkpoint. You can also enter a replacement direct link. Range data is reused only when the source identity and size still match.
+- Opt-in ZIP extraction keeps the verified archive and saves entries in a new sibling directory. It rejects unsafe paths, encrypted content and special file entries. Limits are 4,096 entries and 4 GiB of expanded data.
+- Time-to-completion estimates use recent transfer speed and appear for active downloads with a known size.
+
+## Interface preferences
+
+**Settings → Appearance** includes Solid, Glass, OLED black and Windows 11 Mica, plus custom accents, compact rows, dashboard cards, keyboard shortcuts and English or Spanish labels. Mica uses the Windows backdrop when available and otherwise falls back to Glass. Some diagnostic messages remain in English. [Microsoft backdrop documentation](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type)
+
+Use **Ctrl+K** to open the command palette. **Statistics** summarizes the saved queue and the last seven days. Select a range in a download's details to inspect its progress and offsets. The app follows Windows contrast and reduced-motion preferences.
 
 ## Feedback
 

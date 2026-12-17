@@ -17,6 +17,17 @@ let version = 1,
 let activeRanges = 0,
   firstRejected = 0,
   retryStarted = 0;
+// Small stored ZIP fixtures generated once with zipfile. The second has a traversal entry.
+const zipFixtures = {
+  "archive-ok.zip": Buffer.from(
+    "UEsDBBQAAAAAAChUkV3hPR3rDAAAAAwAAAAJAAAAbm90ZXMudHh0dGVzdCBwYXlsb2FkUEsBAhQAFAAAAAAAKFSRXeE9HesMAAAADAAAAAkAAAAAAAAAAAAAAIABAAAAAG5vdGVzLnR4dFBLBQYAAAAAAQABADcAAAAzAAAAAAA=",
+    "base64",
+  ),
+  "archive-bad.zip": Buffer.from(
+    "UEsDBBQAAAAAAChUkV3hPR3rDAAAAAwAAAAOAAAALi4vZXNjYXBlZC50eHR0ZXN0IHBheWxvYWRQSwECFAAUAAAAAAAoVJFd4T0d6wwAAAAMAAAADgAAAAAAAAAAAAAAgAEAAAAALi4vZXNjYXBlZC50eHRQSwUGAAAAAAEAAQA8AAAAOAAAAAAA",
+    "base64",
+  ),
+};
 const server = http.createServer((req, res) => {
   const url = req.url.slice(1),
     range = req.headers.range;
@@ -36,6 +47,14 @@ const server = http.createServer((req, res) => {
       activeRanges++;
       res.once("close", () => activeRanges--);
     }
+  }
+  if (zipFixtures[url]) {
+    res.writeHead(200, { "Content-Length": zipFixtures[url].length });
+    return res.end(zipFixtures[url]);
+  }
+  if (url === "expired.bin") {
+    res.writeHead(410);
+    return res.end();
   }
   if (url.startsWith("bad")) {
     res.writeHead(404);
@@ -81,6 +100,7 @@ const server = http.createServer((req, res) => {
   pump();
 });
 let child, browser, page;
+const pageErrors = [];
 async function start() {
   const port = 15000 + Math.floor(Math.random() * 3000);
   child = cp.spawn(path.resolve(process.env.AURA_EXE || "target/release/aura.exe"), [], {
@@ -102,7 +122,10 @@ async function start() {
   if (!browser) throw Error("No WebView");
   page =
     browser.contexts()[0].pages()[0] || (await browser.contexts()[0].waitForEvent("page", { timeout: 5000 }));
-  page.on("pageerror", (e) => console.log("ERROR", e));
+  page.on("pageerror", (e) => {
+    pageErrors.push(e.message);
+    console.log("ERROR", e);
+  });
   page.on("console", (e) => console.log("LOG", e.text()));
   page.setDefaultTimeout(8000);
   await delay(600);
@@ -249,6 +272,131 @@ async function run() {
   assert.match(adaptive.summary, /2 connections/);
   assert.ok(fs.readFileSync(path.join(root, "limited.zip")).equals(data));
   console.log("Server throttling", adaptive.summary, "first retry after", retryStarted - firstRejected, "ms");
+
+  const enqueue = (file, options = {}) =>
+    page.evaluate(({ url, folder, options }) => send("add", { urls: [url], folder, ...options }), {
+      url: url + file,
+      folder: root,
+      options,
+    });
+  const last = async (predicate) => (await waitFor((jobs) => predicate(jobs.at(-1)))).at(-1);
+  await page.evaluate((link) => window.receive({ type: "openAdd", text: link }), url + "verified.bin");
+  const beforeDuplicate = (await state()).length;
+  await page.click("#transferSettings summary");
+  await page.fill("#hash", hash);
+  await click("[type=submit]");
+  await page.waitForFunction(() => $("error").textContent.includes("already in the queue"));
+  assert.equal((await state()).length, beforeDuplicate);
+  await page.locator("#allowDuplicate").evaluate((el) => {
+    el.closest("details").open = true;
+  });
+  await page.check("#allowDuplicate");
+  await click("[type=submit]");
+  await last((j) => j.name === "verified (1).bin" && j.status === "complete");
+
+  const ruleFolder = path.join(root, "site-output");
+  fs.mkdirSync(ruleFolder);
+  await click("#more");
+  await click("[data-cmd=rules]");
+  await click("[data-cmd=ruleAdd]");
+  await page.fill("#siteRules [name=host]", "127.0.0.1");
+  await page.fill("#siteRules [name=folder]", ruleFolder);
+  await page.selectOption("#siteRules [name=priority]", "high");
+  await page.check("#siteRules [name=extract]");
+  await click("[type=submit]");
+  await page.waitForFunction(() => settings.rules?.length === 1);
+  await enqueue("archive-ok.zip");
+  const archive = await last((j) => j.name === "archive-ok.zip" && !!j.extracted);
+  assert.equal(archive.folder, ruleFolder);
+  assert.equal(archive.transfer.priority, "high");
+  assert.equal(
+    fs.readFileSync(path.join(ruleFolder, archive.extracted, "notes.txt"), "utf8"),
+    "test payload",
+  );
+  await enqueue("archive-bad.zip");
+  await last((j) => j.name === "archive-bad.zip" && j.summary.includes("Extraction skipped"));
+  assert.ok(fs.existsSync(path.join(ruleFolder, "archive-bad.zip")));
+  assert.ok(!fs.existsSync(path.join(ruleFolder, "escaped.txt")));
+
+  await enqueue("expired.bin", { smart: { refresh_url: url + "fresh.bin" } });
+  await last((j) => j.name === "expired.bin" && j.status === "complete");
+  assert.ok(fs.readFileSync(path.join(ruleFolder, "expired.bin")).equals(data));
+  await enqueue("bad-old.bin");
+  const failed = await last((j) => j.name === "bad-old.bin" && j.status === "failed");
+  await page.evaluate((id) => detail(id), failed.id);
+  await click("#detail-actions [data-cmd=repair]");
+  await page.fill("#repairUrl", url + "new-link.bin");
+  await click("[type=submit]");
+  await last((j) => j.id === failed.id && j.status === "complete");
+  assert.ok(fs.readFileSync(path.join(ruleFolder, "bad-old.bin")).equals(data));
+
+  await page.evaluate(() =>
+    send("settings", { settings: { ...settings, parallel: 2, adaptive: false, connections: 4, rules: [] } }),
+  );
+  await page.waitForFunction(() => settings.rules.length === 0);
+  await enqueue("pause-idle-fixture.bin", { transfer: { bandwidth: 256 } });
+  await last((j) => j.status === "downloading" && j.parts.length > 1 && j.estimate > 0);
+  const slow = (await state()).at(-1);
+  await page.evaluate((id) => detail(id), slow.id);
+  await page.waitForSelector("#segmentIndex");
+  await page.selectOption("#segmentIndex", { index: 1 });
+  assert.match(await page.innerText("#segmentReadout"), / \/ /);
+  await click(".close");
+  await enqueue("idle-only.bin", { smart: { start_when: "idle" } });
+  await last((j) => j.name === "idle-only.bin" && j.status === "queued");
+  assert.ok(!reqs.some(([file]) => file === "idle-only.bin"));
+  await page.evaluate((id) => send("pause", { id }), slow.id);
+  await last((j) => j.name === "idle-only.bin" && j.status === "complete");
+
+  await page.keyboard.press("Control+k");
+  await page.fill("#paletteQuery", "statistics");
+  await page.press("#paletteQuery", "Enter");
+  await page.waitForSelector(".daily-stats");
+  await click(".close");
+  await click("aside [data-cmd=prefs]");
+  await click('[data-tab="4"]');
+  await page.selectOption("#material", "mica");
+  await click("[type=submit]");
+  await page.waitForFunction(() => ["mica", "glass"].includes(document.documentElement.dataset.material));
+  console.log("Mica preference applied:", await page.locator("html").getAttribute("data-material"));
+  await click("aside [data-cmd=prefs]");
+  await click('[data-tab="4"]');
+  await page.selectOption("#material", "oled");
+  await page.fill("#accent", "#168a7d");
+  await page.selectOption("#language", "es");
+  await page.getByText("Keyboard shortcuts", { exact: true }).click();
+  await page.selectOption("#shortcut2", "Ctrl+Shift+K");
+  await page.check("#compactOption");
+  await page.check("#dashboardOption");
+  await page.uncheck("#show_completedOption");
+  await click("[type=submit]");
+  await page.waitForFunction(
+    () => document.documentElement.lang === "es" && document.documentElement.dataset.material === "oled",
+  );
+  assert.equal(await page.locator("#heading").innerText(), "Todas las descargas");
+  assert.equal(await page.locator("html").getAttribute("data-density"), "compact");
+  assert.equal(
+    await page
+      .locator("#rows .item")
+      .first()
+      .evaluate((el) => getComputedStyle(el).height),
+    "49px",
+  );
+  assert.equal(await page.evaluate(() => settings.interface.accent), "#168a7d");
+  await page.waitForSelector("#dashboard .stat-cards");
+  assert.equal(await page.locator("#dashboard .stat-cards > div").count(), 2);
+  await shot("smart-dashboard");
+  await page.keyboard.press("Control+Shift+k");
+  await page.waitForSelector("#paletteQuery");
+  assert.equal(await page.locator("#dialogTitle").innerText(), "Paleta de comandos");
+  await shot("smart-palette");
+  await click(".close");
+  await page.fill("#search", "host:127.0.0.1 type:archives archive-ok");
+  assert.equal(await page.locator("#rows .item").count(), 1);
+  console.log(
+    "PASS duplicate override, site rules, safe ZIP extraction, link refresh, repair, conditional queue, segments, palette, appearance and search",
+  );
+  assert.deepEqual(pageErrors, []);
   console.log("PASSED", reqs.length, hash);
 }
 run()

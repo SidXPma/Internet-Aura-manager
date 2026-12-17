@@ -39,6 +39,8 @@ pub struct Settings {
     pub respect_metered: bool,
     pub low_memory: bool,
     pub battery_saver: bool,
+    pub rules: Vec<crate::smart::Rule>,
+    pub interface: crate::appearance::Options,
 }
 
 impl Default for Settings {
@@ -62,6 +64,8 @@ impl Default for Settings {
             respect_metered: true,
             low_memory: false,
             battery_saver: true,
+            rules: vec![],
+            interface: Default::default(),
         }
     }
 }
@@ -74,6 +78,13 @@ impl Settings {
                 && self.limit <= 1_000_000,
             "Invalid transfer limits"
         );
+        ensure!(self.rules.len() <= 50, "Add up to 50 website rules.");
+        let mut hosts = std::collections::HashSet::new();
+        for rule in &self.rules {
+            rule.validate()?;
+            ensure!(hosts.insert(&rule.host), "Use one rule per hostname.");
+        }
+        self.interface.validate()?;
         check_dir(&self.folder)
     }
 }
@@ -172,6 +183,8 @@ pub struct Job {
     #[serde(default)]
     pub transfer: TransferOptions,
     #[serde(default)]
+    pub smart: crate::smart::Options,
+    #[serde(default)]
     pub units: usize,
     #[serde(default)]
     pub summary: String,
@@ -198,6 +211,10 @@ pub struct Job {
     pub phase: String,
     #[serde(skip)]
     pub active: usize,
+    #[serde(skip)]
+    pub estimate: u64,
+    #[serde(default)]
+    pub extracted: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +226,8 @@ pub struct Add {
     #[serde(default)]
     pub transfer: TransferOptions,
     #[serde(default)]
+    pub smart: crate::smart::Options,
+    #[serde(default)]
     pub kind: Option<Kind>,
     pub urls: Vec<String>,
     pub folder: PathBuf,
@@ -218,6 +237,8 @@ pub struct Add {
     pub expected: String,
     #[serde(default)]
     pub scheduled: u64,
+    #[serde(default)]
+    pub allow_duplicate: bool,
 }
 
 pub fn parse_url(input: &str) -> Result<Url> {
@@ -253,9 +274,26 @@ fn normalize_name(input: &str, limit: usize) -> String {
                 c
             }
         })
-        .take(limit)
+        .take(8192)
         .collect();
-    let name = safe.trim_matches([' ', '.']);
+    let trimmed = safe.trim_matches([' ', '.']);
+    let count = trimmed.chars().count();
+    let shortened;
+    let name = if count > limit {
+        let suffix = trimmed
+            .rsplit_once('.')
+            .filter(|(stem, ext)| !stem.is_empty() && (1..=10).contains(&ext.chars().count()))
+            .map(|(_, ext)| format!(".{ext}"))
+            .unwrap_or_default();
+        let stem = trimmed
+            .chars()
+            .take(limit - suffix.chars().count())
+            .collect::<String>();
+        shortened = format!("{}{suffix}", stem.trim_end_matches([' ', '.']));
+        shortened.as_str()
+    } else {
+        trimmed
+    };
     let base = name
         .split('.')
         .next()
@@ -342,6 +380,7 @@ impl Add {
                     "Offline pages and HLS require HTTP or HTTPS"
                 );
                 self.transfer.check_mirrors(kind, &url, &self.expected)?;
+                self.smart.validate(kind, &url)?;
                 let ext = self.media.extension();
                 let name = if kind == Kind::Youtube && !custom {
                     format!(
@@ -389,6 +428,7 @@ impl Add {
                     },
                     media: self.media.clone(),
                     transfer: self.transfer.clone(),
+                    smart: self.smart.clone(),
                     units: 0,
                     summary: String::new(),
                     id: Uuid::new_v4().to_string(),
@@ -410,6 +450,8 @@ impl Add {
                     speed: 0,
                     phase: String::new(),
                     active: 0,
+                    estimate: 0,
+                    extracted: None,
                 })
             })
             .collect()
@@ -476,6 +518,13 @@ impl State {
             j.media.validate()?;
             j.transfer.validate()?;
             j.transfer.check_mirrors(j.kind, &url, &j.expected)?;
+            j.smart.validate(j.kind, &url)?;
+            ensure!(
+                j.extracted
+                    .as_ref()
+                    .is_none_or(|name| safe_name(name) == *name),
+                "Invalid extraction folder in saved queue."
+            );
             if j.status == Status::Downloading {
                 j.status = if state.settings.recovery {
                     Status::Queued
@@ -505,6 +554,7 @@ mod tests {
         assert_eq!(safe_name("..  "), "download");
         assert_eq!(safe_name("a.txt:ads"), "a.txt_ads");
         assert_eq!(safe_name("LPT3.zip"), "_LPT3.zip");
+        assert!(safe_name(&format!("{}.zip", "long".repeat(66))).ends_with(".zip"));
         assert!(parse_url("file:///C:/foobar").is_err());
         assert!(parse_url("https://user:pass@example.org").is_err());
     }
@@ -516,6 +566,8 @@ mod tests {
             quality: 0,
             media: Default::default(),
             transfer: Default::default(),
+            smart: Default::default(),
+            allow_duplicate: false,
             urls: vec![
                 "https://example.org/one".into(),
                 "https://example.org/two".into(),
