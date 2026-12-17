@@ -1,22 +1,18 @@
-**Internet Aura Manager v0.4.0 for Windows x64** · by Sidhant
+**Internet Aura Manager v0.5.0 for Windows x64** · by Sidhant
 
-[Download Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/Internet-Aura-Manager-Setup.exe) · [Portable ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/Internet-Aura-Manager-win64.zip) · [SHA-256 checksums](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.4.0/SHA256SUMS.txt)
-
-Close the window and let downloads continue in the tray. Follow progress in a floating widget, drag links onto **Add link**, and get a Windows notification when a file finishes or fails.
-
-![Floating progress widget with an example transfer](https://raw.githubusercontent.com/SidXPma/Internet-Aura-manager/v0.4.0/docs/widget.png)
+[Download Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.5.0/Internet-Aura-Manager-Setup.exe) · [Portable ZIP](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.5.0/Internet-Aura-Manager-win64.zip) · [SHA-256 checksums](https://github.com/SidXPma/Internet-Aura-manager/releases/download/v0.5.0/SHA256SUMS.txt)
 
 ### What's new
 
-- **Windows Setup** installs for your account and registers the browser bridge. Installed copies check for app and extension updates daily and apply verified files on exit.
-- **Adaptive acceleration** adjusts parallel requests as throughput changes. **Automatic recovery** retries interrupted transfers while leaving room for other files.
-- **Live speed graphs** show current, average and peak speeds over the last minute. Click the speed in the footer or select an active download.
-- **Clipboard detection** offers copied links for review. Enable it under **Settings → Desktop** if you want it.
+- **Video and audio** includes quality and size estimates, high resolutions and HDR where available, audio extraction, multiple tracks, subtitles, clipping and preview. Import up to 100 public YouTube collection entries and record compatible public HLS streams.
+- **Transfer performance** includes per-file speed limits, priorities, shared connection allocation and automatic selection among supplied mirrors. Use the published SHA-256 to verify files assembled from multiple sources.
+- **Queue tools** include duplicate checks, website rules, scheduling for unmetered connections or an idle queue, link refresh and repair, and optional ZIP extraction.
+- **Appearance and navigation** include Glass, Windows 11 Mica, OLED black, custom accents, compact rows, a configurable dashboard, statistics and a **Ctrl+K** command palette. The main interface has English and Spanish labels.
 
 ### Install or upgrade
 
-1. Quit any earlier version, verify the installer against the checksums and run Setup. The Windows app is unsigned and requires WebView2. Existing queue entries and settings carry over.
-2. [Load the extension](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/README.md#connect-a-browser) from the app's browser folder. Keep Developer mode enabled in Chrome. If upgrading from v0.3.0, click Reload in your browser once. Firefox uses a temporary unsigned add-on.
-3. Use **More actions → Exit** or the tray menu to quit fully. The portable ZIP includes the optional video tools installation script. Public video support depends on the site.
+- Download Setup and verify its SHA-256. The installer is unsigned and requires Windows x64 with WebView2.
+- On an installed v0.4.0 copy, use **Settings → Updates → Check for updates**. Once the update is verified, use **Exit** to apply it. Existing settings and queue entries carry over. Older partial HTTP downloads may restart once.
+- The browser extension comes with the release. Load it from the app-managed folder and keep Developer mode enabled in Chrome. The included Firefox add-on is temporary. Public video features use the optional media tools.
 
-[Setup guide](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/README.md#start-here) · [Test results](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.4.0/docs/Testing.md) · [Report a bug](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=bug.yml)
+[Setup guide](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.5.0/README.md#start-here) · [Full changelog](https://github.com/SidXPma/Internet-Aura-manager/blob/v0.5.0/CHANGELOG.md) · [Report an issue](https://github.com/SidXPma/Internet-Aura-manager/issues/new?template=bug.yml)

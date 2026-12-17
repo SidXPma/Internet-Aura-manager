@@ -33,9 +33,9 @@
 
 ## Start here
 
-The installer linked here is the latest published release. See the [roadmap](TODO.md) for features available in newer source builds.
+See the [roadmap](TODO.md) for completed work and upcoming features.
 
-Download [Windows Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-Setup.exe) and [SHA256SUMS.txt](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/SHA256SUMS.txt) from the same [release](https://github.com/SidXPma/Internet-Aura-manager/releases). The installer and portable app are unsigned. Both need Windows x64 and Microsoft Edge WebView2. If you use v0.3.0, exit the old version and run Setup once. Your saved queue and settings carry over.
+Download [Windows Setup](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-Setup.exe) and [SHA256SUMS.txt](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/SHA256SUMS.txt) from the same [release](https://github.com/SidXPma/Internet-Aura-manager/releases). The installer and portable app are unsigned. Both need Windows x64 and Microsoft Edge WebView2. If you use v0.3.0, exit the old version and run Setup once. Installed v0.4.0 copies can check for an update under **Settings → Updates** and apply it on exit. Your saved queue and settings carry over. Older partial HTTP downloads may restart once because source identity validation changed.
 
 <details>
 <summary>Verify the download in PowerShell</summary>

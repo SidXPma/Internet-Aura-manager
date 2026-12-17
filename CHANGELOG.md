@@ -2,6 +2,14 @@
 
 Internet Aura Manager by Sidhant
 
+## 0.5.0
+
+- Added video quality estimates, HDR and high-frame-rate options, audio extraction, format conversion, multiple audio and subtitle tracks, clips, previews, YouTube collection imports and recording for compatible public HLS streams.
+- Added per-download bandwidth caps, queue priorities, shared connection allocation, pooled HTTP connections, checksum-verified mirrors and Windows network and power controls.
+- Added duplicate handling, website rules, conditional scheduling, expired-link refresh, download repair and opt-in ZIP extraction.
+- Added Glass, Mica and OLED styles, accent colors, compact rows, a dashboard, statistics, a segment inspector, the command palette and rebindable shortcuts. The main interface is available in English and Spanish.
+- Existing queue entries and settings carry over. Partial HTTP files saved with older source validators may need to restart once.
+
 ## 0.4.0
 
 - Install for the current Windows user with a Start menu shortcut, browser bridge and uninstaller. The portable ZIP remains available.
