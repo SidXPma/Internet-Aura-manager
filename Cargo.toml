@@ -36,7 +36,7 @@ winreg = "0.55"
 wry = "0.53"
 scraper = { version = "0.24", default-features = false }
 ego-tree = "0.10"
-zip = { version = "4", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 m3u8-rs = "6"
 httpdate = "1"
 

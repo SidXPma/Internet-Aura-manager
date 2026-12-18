@@ -6,6 +6,7 @@ Internet Aura Manager by Sidhant
 
 - Verify server-provided SHA-256 digests before publishing direct HTTP downloads. Enable Microsoft Defender scanning for new transfers in Settings.
 - Add a source watchlist, encrypted Windows settings backups and a privacy mode that removes completed download history.
+- Update ZIP handling to zip 9.10 after the dependency audit flagged the previous version.
 - Add an opt-in authenticated local queue API, a CLI, QR link sharing, overnight scheduling and an optional shutdown countdown.
 - Download individual FTPS and SFTP files with Windows curl and OpenSSH. Keep portable settings and queues beside the executable with `--portable`.
 - Publish a product showcase, open the community Discussions and release the source under the MIT License.

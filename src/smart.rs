@@ -173,7 +173,7 @@ pub async fn extract_zip(source: &Path) -> Result<String> {
                     .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000 | 0o040000)),
             "ZIP contains encrypted or special entries."
         );
-        let relative = zip_path(entry.name())?;
+        let relative = zip_path(&entry.name()?)?;
         ensure!(entry.enclosed_name().is_some(), "Unsafe ZIP path.");
         let target = staging.path().join(relative);
         if entry.is_dir() {
