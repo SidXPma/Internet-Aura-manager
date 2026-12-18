@@ -1,7 +1,8 @@
-use crate::model::{Kind, parse_url};
+use crate::model::{Kind, Settings, parse_url};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{Read, Write},
@@ -16,6 +17,21 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 const HOST: &str = "com.internet_aura.manager";
 const CHROME: &str = "chrome-extension://fopegpfmpfdmpaioehdkpnlocfffimlj/";
+const STORE_IDS: [Option<&str>; 2] = [
+    option_env!("AURA_CHROME_STORE_ID"),
+    option_env!("AURA_EDGE_STORE_ID"),
+];
+
+fn chromium_origins() -> impl Iterator<Item = String> {
+    std::iter::once(CHROME.to_owned()).chain(
+        STORE_IDS
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("chrome-extension://{id}/")),
+    )
+}
+
 const FIREFOX: &str = "manager@internetaura.local";
 const KEYS: &[&str] = &[
     r"Software\Google\Chrome",
@@ -69,6 +85,11 @@ pub fn export(root: &Path) -> Result<()> {
         fs::create_dir_all(&dir)?;
         for (name, bytes) in [
             (
+                "common.js",
+                include_bytes!("../extension/common.js").as_slice(),
+            ),
+            ("scan.js", include_bytes!("../extension/scan.js").as_slice()),
+            (
                 "video.js",
                 include_bytes!("../extension/video.js").as_slice(),
             ),
@@ -98,7 +119,7 @@ pub fn export(root: &Path) -> Result<()> {
         let mut manifest: Value = serde_json::from_str(include_str!("../extension/manifest.json"))?;
         if firefox {
             manifest.as_object_mut().unwrap().remove("key");
-            manifest["background"] = json!({"scripts":["background.js"]});
+            manifest["background"] = json!({"scripts":["common.js","background.js"]});
             manifest["browser_specific_settings"] = json!({"gecko":{"id":FIREFOX,"strict_min_version":"140.0","data_collection_permissions":{"required":["none"]}}});
         }
         fs::write(
@@ -126,6 +147,7 @@ fn register(root: &Path, on: bool, keys: &[&str]) -> Result<()> {
     let exe = env::current_exe()?;
     if on {
         export(root)?;
+        write_host_manifests(root, &exe)?;
     }
     for firefox in [false, true] {
         let host_file = root.join(if firefox {
@@ -133,15 +155,6 @@ fn register(root: &Path, on: bool, keys: &[&str]) -> Result<()> {
         } else {
             "Browser/chromium-host.json"
         });
-        if on {
-            let mut host = json!({"name":HOST,"type":"stdio","path":exe,"description":"Internet Aura Manager"});
-            if firefox {
-                host["allowed_extensions"] = json!([FIREFOX]);
-            } else {
-                host["allowed_origins"] = json!([CHROME]);
-            }
-            fs::write(&host_file, serde_json::to_vec_pretty(&host)?)?;
-        }
         for base in keys.iter().filter(|v| v.ends_with("Mozilla") == firefox) {
             let name = key(base);
             if on {
@@ -160,8 +173,113 @@ fn register(root: &Path, on: bool, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn write_host_manifests(root: &Path, exe: &Path) -> Result<()> {
+    let base = json!({"name":HOST,"type":"stdio","path":exe,"description":"Internet Aura Manager"});
+    for firefox in [false, true] {
+        let mut host = base.clone();
+        let platform = if firefox {
+            host["allowed_extensions"] = json!([FIREFOX]);
+            "firefox"
+        } else {
+            host["allowed_origins"] =
+                json!(chromium_origins().collect::<std::collections::BTreeSet<_>>());
+            "chromium"
+        };
+        fs::write(
+            root.join(format!("Browser/{platform}-host.json")),
+            serde_json::to_vec_pretty(&host)?,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn refresh(root: &Path) -> Result<()> {
+    export(root)?;
+    // Only refresh existing registrations for this same executable.
+    let exe = env::current_exe()?;
+    let owns_one = ["chromium", "firefox"].iter().any(|platform| {
+        fs::read(root.join(format!("Browser/{platform}-host.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|v| v["path"] == exe.to_string_lossy().as_ref())
+    });
+    if owns_one {
+        write_host_manifests(root, &exe)?;
+    }
+    Ok(())
+}
+
 pub fn from_browser(args: &[String]) -> bool {
-    args.first().is_some_and(|a| a == CHROME) || args.get(1).is_some_and(|a| a == FIREFOX)
+    args.first()
+        .is_some_and(|a| chromium_origins().any(|origin| origin == *a))
+        || args.get(1).is_some_and(|a| a == FIREFOX)
+}
+
+struct Destination {
+    id: String,
+    label: String,
+    path: PathBuf,
+}
+
+fn destinations(settings: &Settings) -> Vec<Destination> {
+    let mut items = Vec::new();
+    let choices = [
+        ("downloads", "Windows Downloads", dirs::download_dir()),
+        ("desktop", "Windows Desktop", dirs::desktop_dir()),
+        ("documents", "Windows Documents", dirs::document_dir()),
+    ];
+    for (id, label, folder) in choices {
+        if let Some(path) = folder.filter(|p| p.is_dir()) {
+            items.push(Destination {
+                id: id.into(),
+                label: label.into(),
+                path,
+            });
+        }
+    }
+    for rule in &settings.rules {
+        if let Some(path) = rule.folder.as_ref().filter(|p| p.is_dir()) {
+            let id = format!(
+                "rule:{:x}",
+                Sha256::digest(path.as_os_str().as_encoded_bytes())
+            );
+            if !items.iter().any(|item| item.path == *path) {
+                items.push(Destination {
+                    id,
+                    label: format!("Folder for {}", rule.host),
+                    path: path.clone(),
+                });
+            }
+        }
+    }
+    items
+}
+pub fn resolve_destination(settings: &Settings, id: &str) -> Result<Option<PathBuf>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    destinations(settings)
+        .into_iter()
+        .find(|item| item.id == id)
+        .map(|item| Some(item.path))
+        .context("The selected destination is unavailable. Choose Aura default or another folder.")
+}
+fn list_destinations() -> Result<Value> {
+    #[derive(Deserialize)]
+    struct SavedSettings {
+        #[serde(default)]
+        settings: Settings,
+    }
+    let settings = match fs::File::open(root()?.join("queue.json")) {
+        Ok(file) => serde_json::from_reader::<_, SavedSettings>(file)?.settings,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let list: Vec<_> = destinations(&settings)
+        .into_iter()
+        .map(|item| json!({"id":item.id,"label":item.label}))
+        .collect();
+    Ok(json!({"ok":true,"destinations":list}))
 }
 
 pub fn serve() -> Result<()> {
@@ -175,6 +293,8 @@ pub fn serve() -> Result<()> {
     let message: Value = serde_json::from_slice(&bytes)?;
     let result = if message["action"] == "version" {
         Ok(json!({"ok":true,"version":env!("CARGO_PKG_VERSION")}))
+    } else if message["action"] == "destinations" {
+        list_destinations()
     } else if message["action"] == "qualities" {
         crate::youtube::lookup(message["url"].as_str().unwrap_or_default())
             .map(|info| json!({"ok":true,"levels":info.levels,"audio":info.audio,"subtitles":info.subtitles,"live":info.live}))
@@ -200,6 +320,8 @@ pub struct Incoming {
     pub quality: u16,
     #[serde(default)]
     pub kind: Option<Kind>,
+    #[serde(default)]
+    pub destination: String,
 }
 
 fn deliver(message: &Value) -> Result<()> {
@@ -264,4 +386,29 @@ pub fn acknowledge(path: &Path, answer: &str) -> Result<()> {
     tmp.persist(path.with_extension("reply"))?;
     fs::remove_file(path)?;
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn destinations_accept_tokens_for_existing_folders_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.rules.push(crate::smart::Rule {
+            host: "example.org".into(),
+            folder: Some(temp.path().to_owned()),
+            priority: Default::default(),
+            bandwidth: 0,
+            start_when: Default::default(),
+            extract_zip: false,
+        });
+        let list = destinations(&settings);
+        let item = list.iter().find(|item| item.path == temp.path()).unwrap();
+        assert_eq!(
+            resolve_destination(&settings, &item.id).unwrap().as_deref(),
+            Some(temp.path())
+        );
+        assert_eq!(resolve_destination(&settings, "").unwrap(), None);
+        assert!(resolve_destination(&settings, &temp.path().to_string_lossy()).is_err());
+    }
 }

@@ -75,7 +75,7 @@ impl Rule {
     }
 }
 
-pub fn apply_rule(settings: &Settings, job: &mut Job) -> Result<()> {
+pub fn apply_rule(settings: &Settings, job: &mut Job, use_rule_folder: bool) -> Result<()> {
     let url = parse_url(&job.url)?;
     let host = url.host_str().unwrap_or_default();
     let Some(rule) = settings
@@ -92,7 +92,8 @@ pub fn apply_rule(settings: &Settings, job: &mut Job) -> Result<()> {
         return Ok(());
     };
 
-    if job.folder == settings.folder
+    if use_rule_folder
+        && job.folder == settings.folder
         && let Some(folder) = &rule.folder
     {
         check_dir(folder)?;

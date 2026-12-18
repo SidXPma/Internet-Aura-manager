@@ -1,10 +1,11 @@
 "use strict";
-const api = globalThis.browser || chrome;
-const host = "com.internet_aura.manager";
+const { api, add, request } = Aura;
 const $ = (id) => document.getElementById(id);
 const chosen = new Set();
 let links = [];
 let filterMedia = false;
+let scanTicket = 0;
+const activeTab = async () => (await api.tabs.query({ active: true, currentWindow: true }))[0];
 function youtubeVideo(raw) {
   try {
     const url = new URL(raw);
@@ -24,85 +25,69 @@ function youtubeVideo(raw) {
     return "";
   }
 }
-// Executed in the selected tab only after a user clicks Find media or Page links.
-// Sources are URLs exposed by that page. Never request cookies or request headers.
-function pageLinks(onlyMedia) {
-  const found = new Set();
-  function offer(raw, fromPlayer = false) {
-    if (!raw || typeof raw !== "string" || raw.length > 8192 || found.size >= 500) return;
-    try {
-      const url = new URL(raw, document.baseURI);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
-      if (/(^|\.)googlevideo\.com$/i.test(url.hostname)) return;
-      const media = /\.(mp4|m4v|mov|webm|ogv|mkv|mp3|m4a|wav|flac|ogg|opus|aac|m3u8)$/i.test(url.pathname);
-      if (onlyMedia && !media && !fromPlayer) return;
-      url.hash = "";
-      found.add(url.href);
-    } catch {}
-  }
-  for (const node of document.querySelectorAll("video,audio,video source,audio source")) {
-    offer(node.currentSrc, true);
-    offer(node.src, true);
-  }
-  if (onlyMedia) {
-    for (const tag of document.querySelectorAll(
-      'meta[property="og:video"],meta[property="og:video:url"],meta[property="og:audio"],meta[property="og:audio:url"],link[as="video"],link[as="audio"]',
-    )) {
-      offer(tag.content || tag.href);
-    }
-    // Includes .m3u8 URLs that a player loaded behind a blob: video element.
-    for (const entry of performance.getEntriesByType("resource")) offer(entry.name);
-  }
-  for (const node of document.querySelectorAll(
-    onlyMedia ? "a[href]" : "a[href],img[src],picture source[src]",
-  )) {
-    offer(node.href || node.currentSrc || node.src);
-    if (found.size === 500) break;
-  }
-  return [...found];
-}
 function status(text, ok = false) {
   $("status").hidden = !text;
   $("status").textContent = text;
   $("status").className = ok ? "good" : "bad";
 }
+
+function selection() {
+  let count = 0;
+  const rows = [...$("results").querySelectorAll("input")];
+  for (const check of rows) {
+    check.checked = chosen.has(check.value);
+    if (check.checked) count++;
+  }
+  $("total").textContent = chosen.size + " selected · " + rows.length + " shown";
+  $("select").checked = rows.length > 0 && count === rows.length;
+  $("select").indeterminate = count > 0 && count < rows.length;
+}
 function showLinks() {
   const term = $("search").value.trim().toLowerCase();
-  const visible = links.filter((link) => link.toLowerCase().includes(term));
-  $("total").textContent = chosen.size + " selected · " + visible.length + " shown";
-  $("select").checked = visible.length > 0 && visible.every((v) => chosen.has(v));
-  $("select").onchange = () => {
-    for (const link of visible) $("select").checked ? chosen.add(link) : chosen.delete(link);
-    showLinks();
-  };
-  const rows = visible.map((link) => {
-    const row = document.createElement("label");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = chosen.has(link);
-    check.onchange = () => {
-      check.checked ? chosen.add(link) : chosen.delete(link);
-      showLinks();
-    };
-    let desc = document.createElement("span");
-    const url = new URL(link);
-    desc.textContent = youtubeVideo(link)
-      ? "YouTube video · " + url.searchParams.get("v")
-      : (url.pathname.split("/").pop() || url.hostname) + " · " + url.hostname;
-    desc.title = url.origin + url.pathname;
-    row.append(check);
-    if (filterMedia) {
-      const tag = document.createElement("b");
-      const ext = url.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1].toUpperCase();
-      tag.textContent = youtubeVideo(link) ? "MP4" : ext === "M3U8" ? "HLS" : ext || "Media";
-      row.append(tag);
-    }
-    row.append(desc);
-    return row;
-  });
+  const rows = links
+    .filter((link) => link.toLowerCase().includes(term))
+    .map((link) => {
+      const row = document.createElement("label");
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.value = link;
+      check.onchange = () => {
+        if (check.checked) chosen.add(link);
+        else chosen.delete(link);
+        selection();
+      };
+      const desc = document.createElement("span");
+      const url = new URL(link);
+      desc.textContent = youtubeVideo(link)
+        ? "YouTube video · " + url.searchParams.get("v")
+        : (url.pathname.split("/").pop() || url.hostname) + " · " + url.hostname;
+      desc.title = url.origin + url.pathname;
+      row.append(check);
+      if (filterMedia) {
+        const badge = document.createElement("b");
+        const ext = url.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1].toUpperCase();
+        badge.textContent = youtubeVideo(link) ? "MP4" : ext === "M3U8" ? "HLS" : ext || "Media";
+        row.append(badge);
+      }
+      row.append(desc);
+      return row;
+    });
   $("results").replaceChildren(...rows);
+  selection();
 }
+$("select").onchange = () => {
+  for (const check of $("results").querySelectorAll("input")) {
+    if ($("select").checked) chosen.add(check.value);
+    else chosen.delete(check.value);
+  }
+  selection();
+};
+$("clearSelection").onclick = () => {
+  chosen.clear();
+  selection();
+};
 function selectPanel(id) {
+  scanTicket++;
   for (const b of document.querySelectorAll(".tools button")) b.classList.toggle("selected", b.id === id);
   $("archive").hidden = id !== "offline";
   $("picker").hidden = true;
@@ -111,50 +96,62 @@ function selectPanel(id) {
   links = [];
   status("");
 }
-async function scan(onlyMedia) {
-  const id = onlyMedia ? "media" : "scan";
-  selectPanel(id);
-  filterMedia = onlyMedia;
+
+async function scan(mode) {
+  selectPanel(mode === "links" ? "scan" : mode);
+  const ticket = scanTicket;
+  filterMedia = mode === "media";
   try {
-    const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-    const video = onlyMedia && youtubeVideo(tab.url);
-    const [page] = video
-      ? [{ result: [video] }]
-      : await api.scripting.executeScript({
-          target: { tabId: tab.id },
-          func: pageLinks,
-          args: [onlyMedia],
-        });
-    if (!$(id).classList.contains("selected")) return;
-    links = page.result;
-    chosen.clear();
+    const tab = await activeTab();
+    if (!Aura.url(tab?.url)) throw Error("Open an HTTP or HTTPS page first.");
+    if (ticket !== scanTicket) return;
+    const video = !Aura.storeBuild && mode === "media" && youtubeVideo(tab.url);
+    if (video) links = [video];
+    else {
+      const target = { tabId: tab.id };
+      await api.scripting.executeScript({ target, files: ["scan.js"] });
+      const [page] = await api.scripting.executeScript({
+        target,
+        func: (kind) => globalThis.auraScan(kind),
+        args: [mode],
+      });
+      if (ticket !== scanTicket) return;
+      links = Array.isArray(page?.result) ? page.result.filter(Aura.downloadable) : [];
+    }
+    if (ticket !== scanTicket) return;
+    if (mode === "images") for (const link of links) chosen.add(link);
     $("picker").hidden = false;
     showLinks();
-    status(
-      links.length
-        ? ""
-        : onlyMedia
-          ? "No direct media found. Try playing it first. Protected streams are unsupported."
-          : "No direct links on this page.",
-    );
-  } catch {
-    status("Open a regular webpage to choose links.");
+    if (!links.length)
+      status(
+        mode === "media" ? "No direct media found. Try playing it first." : "No matching links on this page.",
+      );
+    else if (mode === "images") status("Images selected. Review them before sending.", true);
+  } catch (e) {
+    if (ticket === scanTicket) status(e.message || "This tab does not allow page scanning.");
   }
 }
-$("scan").onclick = () => scan(false);
-$("media").onclick = () => scan(true);
+$("scan").onclick = () => scan("links");
+$("media").onclick = () => scan("media");
+$("images").onclick = () => scan("images");
+$("floating").onclick = async () => {
+  try {
+    const tab = await activeTab();
+    if (!Aura.url(tab?.url)) throw Error("Open an HTTP or HTTPS page first.");
+    const reply = await api.tabs.sendMessage(tab.id, { action: "openMediaPanel" }, { frameId: 0 });
+    if (!reply?.ok) throw Error("The media panel is unavailable in this tab.");
+    window.close();
+  } catch {
+    status("Reload the page and check this extension’s site access. Then open the on-page panel again.");
+  }
+};
 $("offline").onclick = () => selectPanel("offline");
 $("save").onclick = async () => {
   $("save").disabled = true;
   try {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     if (!/^https?:\/\//.test(tab?.url || "")) throw Error("Open an HTTP or HTTPS page first.");
-    const reply = await api.runtime.sendNativeMessage(host, {
-      action: "add",
-      urls: [tab.url],
-      kind: $("site").checked ? "site" : "page",
-    });
-    if (!reply?.ok) throw Error(reply?.error || "Unable to save this page.");
+    await add([tab.url], { kind: $("site").checked ? "site" : "page", destination: $("destination").value });
     status("Offline ZIP added to the queue.", true);
   } catch (e) {
     status(e.message);
@@ -173,8 +170,7 @@ $("formats").onclick = async () => {
   try {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     const url = youtubeVideo(tab.url) || tab.url;
-    const reply = await api.runtime.sendNativeMessage(host, { action: "qualities", url });
-    if (!reply?.ok) throw Error(reply?.error || "No resolutions found.");
+    const reply = await request({ action: "qualities", url });
     probed = url;
     $("quality").replaceChildren(new Option("Best", "0"));
     for (const { value, width, height, fps, hdr, bytes } of reply.levels) {
@@ -220,13 +216,11 @@ $("saveVideo").onclick = async () => {
     const url = youtubeVideo(tab.url) || tab.url;
     if (!/^https?:\/\//i.test(url)) throw Error("Open a public video page first.");
     if (probed && probed !== url) throw Error("Page changed. Check quality again.");
-    const res = await api.runtime.sendNativeMessage(host, {
-      action: "add",
-      urls: [url],
+    await add([url], {
       kind: "video",
       quality: Number($("quality").value),
+      destination: $("destination").value,
     });
-    if (!res?.ok) throw Error(res?.error || "Could not add this video.");
     status("Video added to Internet Aura Manager.", true);
   } catch (e) {
     status(e.message);
@@ -247,12 +241,7 @@ $("queue").onclick = async () => {
   if (!urls.length || urls.length > 500) return status("Choose 1–500 direct links.");
   $("queue").disabled = true;
   try {
-    const res = await api.runtime.sendNativeMessage(host, {
-      action: "add",
-      urls,
-      quality: Number($("quality").value),
-    });
-    if (!res?.ok) throw Error(res?.error || "Could not add downloads.");
+    await add(urls, { destination: $("destination").value });
     selectPanel("");
     status(urls.length === 1 ? "Link sent." : urls.length + " links sent.", true);
     $("links").value = "";
@@ -263,25 +252,101 @@ $("queue").onclick = async () => {
     $("queue").disabled = false;
   }
 };
+
+function step(text, ok) {
+  const item = document.createElement("li");
+  item.textContent = text;
+  item.className = ok ? "good" : "bad";
+  $("diagnosticSteps").append(item);
+}
+async function diagnose() {
+  $("testBridge").disabled = true;
+  $("diagnosticSteps").replaceChildren();
+  try {
+    const [tab, platform] = await Promise.all([activeTab(), api.runtime.getPlatformInfo()]);
+    const regular = !!Aura.url(tab?.url);
+    step(
+      platform.os === "win" ? "Windows desktop detected." : "The Aura desktop bridge requires Windows.",
+      platform.os === "win",
+    );
+    step(regular ? "Current tab is a web page." : "Open an HTTP or HTTPS page to use scanning.", regular);
+    try {
+      const reply = await request({ action: "version" });
+      $("bridge").textContent = "Connected";
+      $("bridge").className = "good";
+      step(
+        "Desktop bridge responded. Aura " +
+          reply.version +
+          " · extension " +
+          api.runtime.getManifest().version,
+        true,
+      );
+    } catch {
+      $("bridge").textContent = "Not connected";
+      $("bridge").className = "bad";
+      step("Open Aura → Browser extension, enable or refresh the bridge, then retry.", false);
+    }
+    if (regular) {
+      try {
+        const reply = await api.tabs.sendMessage(tab.id, { action: "checkMediaPanel" }, { frameId: 0 });
+        if (!reply?.ok) throw Error();
+        step("On-page media controls are ready.", true);
+      } catch {
+        step("Reload this tab and grant the extension access to this site for the floating panel.", false);
+      }
+    }
+  } finally {
+    $("testBridge").disabled = false;
+  }
+}
+$("testBridge").onclick = () => diagnose().catch((e) => status(e.message));
+
 (async () => {
-  const prefs = await api.storage.local.get(["automatic", "lastError", "showVideo"]);
-  $("showVideo").checked = prefs.showVideo !== false;
-  const [tab] = await api.tabs.query({ active: true, currentWindow: true });
-  $("youtube").hidden = !/^https?:\/\//i.test(tab?.url || "");
-  $("auto").checked = !!prefs.automatic;
-  if (prefs.lastError) {
-    status(prefs.lastError);
+  const [values, tab] = await Promise.all([
+    api.storage.local.get(["automatic", "lastError", "showVideo", "destination"]),
+    activeTab(),
+  ]);
+  $("showVideo").checked = values.showVideo !== false;
+  $("auto").checked = !!values.automatic;
+  $("youtube").hidden = Aura.storeBuild || !Aura.url(tab?.url);
+  const key = Aura.siteKey(tab?.url);
+  if (key) {
+    $("siteOptions").hidden = false;
+    $("siteHost").textContent = Aura.url(tab.url).hostname;
+    const controls = { siteAuto: "automatic", siteVideo: "showVideo" };
+    let site = { ...(await api.storage.local.get(key))[key] };
+    for (const [id, field] of Object.entries(controls)) {
+      $(id).value = site[field] === undefined ? "" : site[field] ? "on" : "off";
+      $(id).onchange = async () => {
+        if ($(id).value) site[field] = $(id).value === "on";
+        else delete site[field];
+        await api.storage.local.set({ [key]: site });
+      };
+    }
+  }
+  if (values.lastError) {
+    status(values.lastError);
     await api.storage.local.remove("lastError");
     await api.action.setBadgeText({ text: "" });
   }
   try {
-    const reply = await api.runtime.sendNativeMessage(host, { action: "ping" });
-    if (!reply?.ok) throw Error();
+    await request({ action: "ping" });
     $("bridge").textContent = "Connected";
     $("bridge").className = "good";
   } catch {
     $("bridge").textContent = "Not connected";
     $("bridge").className = "bad";
-    status("In the app, open Browser extension and enable or refresh the bridge.");
+    status("Open Connection help to check the desktop bridge.");
+    return;
   }
-})();
+  try {
+    const { destinations } = await request({ action: "destinations" });
+    for (const item of destinations) $("destination").add(new Option(item.label, item.id));
+    if ([...$("destination").options].some((option) => option.value === values.destination))
+      $("destination").value = values.destination;
+    $("destination").onchange = () => api.storage.local.set({ destination: $("destination").value });
+  } catch {
+    // Versions before Browser Integration use Aura's configured destination.
+    $("destination").disabled = true;
+  }
+})().catch((e) => status(e.message));

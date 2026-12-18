@@ -1,28 +1,38 @@
 "use strict";
-const api = globalThis.browser || chrome;
-const HOST = "com.internet_aura.manager";
-function valid(link) {
-  try {
-    const u = new URL(link);
-    return /^https?:$/.test(u.protocol) && !u.username && !u.password;
-  } catch {
-    return false;
-  }
-}
-async function sendLinks(urls, quality = 0, kind = null) {
-  if (!urls.length || !urls.every(valid)) throw Error("Use direct HTTP or HTTPS links.");
-  const reply = await api.runtime.sendNativeMessage(HOST, { action: "add", urls, quality, kind });
-  if (!reply?.ok) throw Error(reply?.error || "Manager did not accept the download.");
-}
+if (typeof importScripts === "function") importScripts("common.js");
+const { api, url: valid, settings, add, request } = Aura;
 api.runtime.onMessage.addListener((message, sender, respond) => {
   if (
-    !["downloadVideo", "qualities"].includes(message?.action) ||
+    !["downloadVideo", "downloadBatch", "qualities", "sitePreferences"].includes(message?.action) ||
     sender.id !== api.runtime.id ||
     !sender.tab ||
     !valid(sender.url)
   )
     return;
+  const site = sender.tab.url || sender.url;
+  if (message.action === "sitePreferences") {
+    settings(site)
+      .then((p) => respond({ ok: true, showVideo: p.showVideo, siteKey: Aura.siteKey(site) }))
+      .catch(() => respond({ ok: false }));
+    return true;
+  }
+  if (message.action === "downloadBatch") {
+    const urls = message.urls;
+    if (!Array.isArray(urls) || !urls.length || urls.length > 500 || !urls.every(valid)) {
+      respond({ ok: false, error: "Choose up to 500 direct HTTP or HTTPS links." });
+      return;
+    }
+    settings(site)
+      .then(({ destination }) => add(urls, { destination }))
+      .then(respond)
+      .catch((error) => respond({ ok: false, error: error.message }));
+    return true;
+  }
   const { url, quality } = message;
+  if (Aura.storeBuild && (message.page === true || message.action === "qualities")) {
+    respond({ ok: false, error: "Use the store extension for direct files and images." });
+    return;
+  }
   if (
     typeof url !== "string" ||
     url.length > 8192 ||
@@ -34,11 +44,13 @@ api.runtime.onMessage.addListener((message, sender, respond) => {
     respond({ ok: false, error: "Unsupported video link or quality." });
     return;
   }
-  const request =
+  const pending =
     message.action === "qualities"
-      ? api.runtime.sendNativeMessage(HOST, { action: "qualities", url })
-      : sendLinks([url], quality, message.page === true ? "video" : null).then(() => ({ ok: true }));
-  request
+      ? request({ action: "qualities", url })
+      : settings(site).then(({ destination }) =>
+          add([url], { quality, kind: message.page === true ? "video" : null, destination }),
+        );
+  pending
     .then((reply) => respond(reply))
     .catch((e) =>
       respond({
@@ -71,7 +83,9 @@ async function badge(message) {
 }
 api.contextMenus.onClicked.addListener(async (info) => {
   try {
-    await sendLinks([info.menuItemId === "aura-link" ? info.linkUrl : info.srcUrl]);
+    const url = info.menuItemId === "aura-link" ? info.linkUrl : info.srcUrl;
+    const { destination } = await settings(info.pageUrl || url);
+    await add([url], { destination });
     await badge("");
   } catch (e) {
     await badge("Could not send the link. " + e.message);
@@ -84,10 +98,12 @@ api.downloads.onCreated.addListener(async (item) => {
     item.state !== "in_progress" ||
     item.paused ||
     (item.danger && item.danger !== "safe") ||
-    !valid(item.finalUrl || item.url)
+    !Aura.downloadable(item.finalUrl || item.url)
   )
     return;
-  const { automatic } = await api.storage.local.get("automatic");
+  const { automatic, destination } = await settings(
+    valid(item.referrer) ? item.referrer : item.finalUrl || item.url,
+  );
   if (!automatic) return;
   try {
     await api.downloads.pause(item.id);
@@ -97,7 +113,7 @@ api.downloads.onCreated.addListener(async (item) => {
   try {
     const [current] = await api.downloads.search({ id: item.id });
     if (!current?.paused || current.state !== "in_progress") return;
-    await sendLinks([current.finalUrl || current.url]);
+    await add([current.finalUrl || current.url], { destination });
   } catch (e) {
     await api.downloads.resume(item.id).catch(() => {});
     await badge("Handoff failed. Check the browser download. " + e.message);
@@ -115,8 +131,10 @@ api.downloads.onCreated.addListener(async (item) => {
 // per host version, including when a user loaded a separate copy of the ZIP.
 const UPDATE_ALARM = "aura-extension-update";
 async function refreshExtension() {
+  if (Aura.storeBuild) return;
   try {
-    const reply = await api.runtime.sendNativeMessage(HOST, { action: "version" });
+    if (api.management?.getSelf && (await api.management.getSelf()).installType !== "development") return;
+    const reply = await request({ action: "version" });
     if (!reply?.ok || !/^\d+\.\d+\.\d+$/.test(reply.version)) return;
     const current = api.runtime.getManifest().version.split(".").map(Number);
     const next = reply.version.split(".").map(Number);

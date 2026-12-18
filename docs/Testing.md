@@ -1,5 +1,11 @@
 # Internet Aura Manager verification
 
+## Batch 5 browser checks
+
+The [browser harness](../tests/browser-batch.cjs) loads the packaged extension in separate Chrome and Edge profiles. It forwards test requests to the actual Aura executable over native messaging frames, without changing Windows registry entries for the user's browsers. It verifies image selection, folder routing, per-site preferences, connection checks and the floating panel. The extension tests also verify unpacked and store behavior.
+
+The packaged add-on loaded in a temporary Firefox profile. Mozilla's `web-ext lint` reported zero errors and one warning about the minimum Android version for the privacy declaration. This package targets Windows desktop Firefox. Store review and signing are separate from these checks.
+
 ## Batch 2 performance checks
 
 The [Windows performance test](../tests/performance.cjs) runs against local HTTP servers with independent validators. It makes a source drop a connection mid-range, checks that both sources are used and compares the saved bytes. It checks selection by response time and confirms a checksum mismatch keeps an inconsistent mirror's output from being published.

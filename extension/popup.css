@@ -121,12 +121,12 @@ button:hover {
   border: 0;
 }
 .tools {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 6px;
 }
 .tools button {
   font-size: 12px;
-  white-space: nowrap;
   padding: 9px 4px;
 }
 .tools .selected {
@@ -224,4 +224,54 @@ header img {
 }
 .toggle input[type="checkbox"]:checked::after {
   transform: translateX(13px);
+}
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 9px 0;
+}
+.setting select {
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--field);
+  color: inherit;
+  padding: 5px;
+  max-width: 60%;
+}
+details {
+  margin: 10px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+summary {
+  cursor: pointer;
+  color: var(--sub);
+}
+summary strong {
+  font-size: inherit;
+}
+#diagnostics a {
+  display: block;
+  margin-top: 8px;
+  color: light-dark(#5140b5, #c2b6ff);
+}
+#diagnosticSteps:empty {
+  display: none;
+}
+#diagnosticSteps {
+  padding-left: 19px;
+  line-height: 1.45;
+}
+.picker-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.picker-actions button {
+  width: auto;
+  margin-top: 0;
+  padding: 4px 8px;
+  font-size: 11px;
 }

@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const crypto = require("node:crypto");
-const source = fs.readFileSync("extension/background.js", "utf8");
+const source = ["common.js", "background.js"]
+  .map((name) => fs.readFileSync("extension/" + name, "utf8"))
+  .join("\n");
 const manifest = require("../extension/manifest.json");
 test("unpacked extension ID matches the native host", () => {
   const id = crypto
@@ -14,7 +16,14 @@ test("unpacked extension ID matches the native host", () => {
     .replace(/./g, (n) => String.fromCharCode(97 + parseInt(n, 16)));
   assert.ok(fs.readFileSync("src/browser.rs", "utf8").includes("chrome-extension://" + id + "/"));
 });
-async function handoff({ automatic = true, reply = { ok: true }, item = {}, offline = false } = {}) {
+async function handoff({
+  automatic = true,
+  reply = { ok: true },
+  item = {},
+  offline = false,
+  site = {},
+  destination = "",
+} = {}) {
   const calls = [];
   let handler;
   const ignore = { addListener: () => {} };
@@ -32,12 +41,13 @@ async function handoff({ automatic = true, reply = { ok: true }, item = {}, offl
       sendNativeMessage: async (host, data) => {
         assert.equal(host, "com.internet_aura.manager");
         assert.deepEqual([...data.urls], [download.url]);
+        assert.equal(data.destination || "", destination);
         calls.push("send");
         if (offline) throw Error("No native host");
         return reply;
       },
     },
-    storage: { local: { get: async () => ({ automatic }), set: async () => {} } },
+    storage: { local: { get: async () => ({ automatic, destination, ...site }), set: async () => {} } },
     action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
     contextMenus: { onClicked: ignore },
     downloads: {
@@ -73,6 +83,20 @@ test("leave opted-out, non-direct, private and flagged downloads alone", async (
   }
 });
 
+test("site rules override the global browser handoff setting", async () => {
+  const item = { referrer: "https://source.example/page" };
+  assert.deepEqual(await handoff({ item, site: { "site:source.example": { automatic: false } } }), []);
+  assert.deepEqual(
+    await handoff({
+      item,
+      automatic: false,
+      site: { "site:source.example": { automatic: true } },
+      destination: "downloads",
+    }),
+    ["pause", "send", "cancel"],
+  );
+});
+
 test("only a tab in this extension can send a video or look up formats", async () => {
   let listener;
   const sent = [];
@@ -94,6 +118,9 @@ test("only a tab in this extension can send a video or look up formats", async (
     },
     contextMenus: { onClicked: ignore },
     downloads: { onCreated: ignore },
+    storage: {
+      local: { get: async () => ({ destination: "desktop", "site:example.org": { showVideo: false } }) },
+    },
   };
   vm.runInNewContext(source, { chrome, URL });
   const sender = { id: "aura", url: "https://example.org/", tab: { id: 7 } };
@@ -126,6 +153,19 @@ test("only a tab in this extension can send a video or look up formats", async (
   assert.equal(sent[0].action, "qualities");
   assert.equal(sent[1].kind, "video");
   assert.equal(sent[1].quality, 2160);
+  assert.equal(sent[1].destination, "desktop");
+  const site = await new Promise((resolve) => listener({ action: "sitePreferences" }, sender, resolve));
+  assert.equal(site.showVideo, false);
+  const batch = await new Promise((resolve) =>
+    listener({ action: "downloadBatch", urls: ["https://example.org/sample.webp"] }, sender, resolve),
+  );
+  assert.equal(batch.ok, true);
+  assert.equal(sent[2].destination, "desktop");
+  const rejected = await new Promise((resolve) =>
+    listener({ action: "downloadBatch", urls: ["file:///C:/test.txt"] }, sender, resolve),
+  );
+  assert.equal(rejected.ok, false);
+  assert.equal(sent.length, 3);
 });
 test("manifest scripts and popup scripts parse and ship in the executable", () => {
   const rust = fs.readFileSync("src/browser.rs", "utf8");
@@ -183,4 +223,63 @@ test("refresh unpacked files only once for a newer native host", async () => {
   version = "9.10.1";
   await check();
   assert.equal(count, 2);
+  chrome.management = { getSelf: async () => ({ installType: "normal" }) };
+  version = "10.0.0";
+  await check();
+  assert.equal(count, 2);
+});
+test("image scanner selects loaded and lazy HTTP images without private URLs", () => {
+  const document = {
+    baseURI: "https://example.org/page",
+    images: [
+      { currentSrc: "https://example.org/retina.webp#x" },
+      { getAttribute: () => "/lazy.jpg" },
+      { currentSrc: "https://user:secret@example.org/excluded.png" },
+      { currentSrc: "data:image/png;base64,AA" },
+      { currentSrc: "https://example.org/retina.webp" },
+    ],
+    querySelectorAll: (sel) =>
+      sel === "a[href]"
+        ? [{ href: "https://example.org/linked.png" }, { href: "https://example.org/page.html" }]
+        : [],
+  };
+  const performance = {
+    getEntriesByType: () => [
+      { name: "https://example.org/rendered?id=4", initiatorType: "img" },
+      { name: "https://example.org/favicon.ico", initiatorType: "other" },
+    ],
+  };
+  const context = vm.createContext({ URL, document, performance });
+  vm.runInContext(fs.readFileSync("extension/scan.js", "utf8"), context);
+  assert.deepEqual(
+    [...vm.runInContext('auraScan("images")', context)],
+    [
+      "https://example.org/retina.webp",
+      "https://example.org/lazy.jpg",
+      "https://example.org/rendered?id=4",
+      "https://example.org/linked.png",
+    ],
+  );
+});
+test("Chromium store bundle accepts direct files and excludes streaming handoff", async () => {
+  const source = fs
+    .readFileSync("extension/common.js", "utf8")
+    .replace("const storeBuild = false;", "const storeBuild = true;");
+  const messages = [];
+  const chrome = {
+    runtime: {
+      sendNativeMessage: async (host, request) => {
+        messages.push(request);
+        return { ok: true };
+      },
+    },
+  };
+  const context = vm.createContext({ chrome, URL });
+  vm.runInContext(source, context);
+  const check = (input) => vm.runInContext(input, context);
+  await assert.rejects(check('Aura.add(["https://youtu.be/aqz-KE-bpKQ"])'));
+  await assert.rejects(check('Aura.add(["https://example.org/video.m3u8"])'));
+  await assert.rejects(check('Aura.add(["https://example.org/watch"],{kind:"video"})'));
+  await check('Aura.add(["https://example.org/sample.png"])');
+  assert.equal(messages.length, 1);
 });

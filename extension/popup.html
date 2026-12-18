@@ -25,12 +25,36 @@
       ><span>Automatic handoff</span><input type="checkbox" id="auto"
     /></label>
     <p>Pass new direct downloads to the Windows app. Leave off for sites that require a sign-in.</p>
+    <details id="siteOptions" hidden>
+      <summary>Settings for <strong id="siteHost"></strong></summary>
+      <label class="setting"
+        >Video button<select id="siteVideo">
+          <option value="">Global setting</option>
+          <option value="on">Show</option>
+          <option value="off">Hide</option>
+        </select></label
+      >
+      <label class="setting"
+        >Automatic handoff<select id="siteAuto">
+          <option value="">Global setting</option>
+          <option value="on">Enable</option>
+          <option value="off">Disable</option>
+        </select></label
+      >
+    </details>
+    <label class="setting"
+      >Destination<select id="destination">
+        <option value="">Aura default</option>
+      </select></label
+    >
     <label for="links">Download links</label>
     <textarea id="links" rows="3" placeholder="Paste a link, or right-click a file on a page"></textarea>
     <button id="queue">Send to manager</button>
     <div class="tools">
       <button id="media" title="Find video, audio and HLS recordings on this page">Find media</button>
       <button id="scan" title="Choose links on this page">Page links</button>
+      <button id="images" title="Select available images on this page">Page images</button>
+      <button id="floating" title="Open the media picker on the page">On-page panel</button>
       <button id="offline" title="Save a readable copy in a ZIP archive">Offline ZIP</button>
     </div>
     <section id="archive" hidden>
@@ -45,10 +69,23 @@
       <label class="toggle"
         ><span id="total"></span><input type="checkbox" id="select" aria-label="Select all visible links"
       /></label>
+      <div class="picker-actions"><button id="clearSelection" type="button">Clear selection</button></div>
       <div id="results"></div>
     </section>
     <div role="status" id="status" hidden></div>
+    <details id="diagnostics">
+      <summary>Connection help</summary>
+      <ol id="diagnosticSteps" aria-live="polite"></ol>
+      <button id="testBridge" type="button">Run connection checks</button>
+      <a
+        href="https://github.com/SidXPma/Internet-Aura-manager/blob/main/README.md#connect-a-browser"
+        target="_blank"
+        rel="noopener"
+        >Open browser setup guide</a
+      >
+    </details>
     <footer>By Sidhant</footer>
+    <script src="common.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

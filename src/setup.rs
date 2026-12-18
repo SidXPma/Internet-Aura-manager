@@ -45,8 +45,8 @@ fn register(root: &Path, initial: bool) -> Result<()> {
     if initial {
         browser::configure(root, true)?;
     } else {
-        // A user may have disabled browser integration. Only refresh assets.
-        browser::export(root)?;
+        // Refresh files without enabling browser integration the user disabled.
+        browser::refresh(root)?;
     }
     let link = shortcut()?;
     if initial || !link.exists() {

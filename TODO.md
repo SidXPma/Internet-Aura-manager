@@ -67,16 +67,18 @@ Batch 3 and 4 workflows run in the existing Windows desktop harness. Mica uses t
 
 ## 5. Browser Integration
 
-- [ ] Chrome Web Store
-- [ ] Firefox Add-ons
-- [ ] Microsoft Edge Add-ons
-- [ ] Safari extension
-- [ ] Floating media panel
-- [ ] Download all page images
-- [ ] Batch selection
-- [ ] Per-site settings
-- [ ] Destination picker
-- [ ] Troubleshooting wizard
+- [ ] Chrome Web Store publication. Upload ZIP prepared. Requires a registered publisher account, assigned extension ID and review.
+- [ ] Firefox Add-ons publication. ZIP prepared and linted. Requires a publisher account and Mozilla signing and review.
+- [ ] Microsoft Edge Add-ons publication. Upload ZIP prepared. Requires Partner Center, assigned extension ID and review.
+- [ ] Safari extension. Requires a macOS companion and Apple packaging.
+- [x] Floating media panel
+- [x] Download all discoverable HTTP and HTTPS page images
+- [x] Batch selection
+- [x] Per-site settings
+- [x] Destination picker
+- [x] Troubleshooting wizard
+
+See the [store packaging guide](docs/BrowserStores.md). Chrome and Edge workflows passed with isolated profiles and the Windows app. The Firefox package passed lint with an Android warning. The Aura bridge targets Windows desktop browsers.
 
 ## 6. Security & Privacy
 

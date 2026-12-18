@@ -188,7 +188,7 @@ impl Queue {
                "browserPath":browser::folder(&self.root,false),"warning":self.notice,"environment":self.environment})
     }
 
-    fn add(&mut self, spec: Add) -> Result<usize> {
+    fn add(&mut self, spec: Add, use_rule_folder: bool) -> Result<usize> {
         let candidates = spec.jobs()?;
         let urls: std::collections::HashSet<_> =
             candidates.iter().map(|j| j.url.as_str()).collect();
@@ -206,7 +206,7 @@ impl Queue {
         }
         let mut pending = Vec::new();
         for mut job in candidates {
-            crate::smart::apply_rule(&self.settings, &mut job)?;
+            crate::smart::apply_rule(&self.settings, &mut job, use_rule_folder)?;
             if !spec.allow_duplicate
                 && (pending.iter().any(|old| crate::smart::duplicate(old, &job))
                     || history.get(&job.url).is_some_and(|older| {
@@ -296,7 +296,7 @@ impl Queue {
             | Action::Qualities { .. } => return Ok(()),
             Action::Add(spec) => {
                 let requested = spec.urls.len();
-                let count = self.add(spec)?;
+                let count = self.add(spec, true)?;
                 send(Event::Data(
                     json!({"type":"added","count":count,"duplicates":requested-count}),
                 ));
@@ -604,29 +604,36 @@ impl Queue {
                     urls,
                     kind,
                     quality,
+                    destination,
                 } = if input.is_array() {
                     browser::Incoming {
                         urls: serde_json::from_value(input)?,
                         kind: None,
                         quality: 0,
+                        destination: String::new(),
                     }
                 } else {
                     serde_json::from_value(input)?
                 };
                 if !urls.is_empty() {
-                    self.add(Add {
-                        kind,
-                        quality,
-                        media: Default::default(),
-                        transfer: Default::default(),
-                        smart: Default::default(),
-                        allow_duplicate: false,
-                        urls,
-                        folder: self.settings.folder.clone(),
-                        name: String::new(),
-                        expected: String::new(),
-                        scheduled: 0,
-                    })?;
+                    let folder = browser::resolve_destination(&self.settings, &destination)?;
+                    let use_rule_folder = folder.is_none();
+                    self.add(
+                        Add {
+                            kind,
+                            quality,
+                            media: Default::default(),
+                            transfer: Default::default(),
+                            smart: Default::default(),
+                            allow_duplicate: false,
+                            urls,
+                            folder: folder.unwrap_or_else(|| self.settings.folder.clone()),
+                            name: String::new(),
+                            expected: String::new(),
+                            scheduled: 0,
+                        },
+                        use_rule_folder,
+                    )?;
                 }
                 Ok(())
             };

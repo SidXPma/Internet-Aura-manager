@@ -2,6 +2,14 @@
 
 Internet Aura Manager by Sidhant
 
+## 0.6.0
+
+- Select and download images in batches from the browser extension, including images loaded as you scroll.
+- Open the floating media panel to review and send media links from the current page.
+- Set per-site preferences for automatic handoff and on-page media controls.
+- Choose your default download folder, a Windows folder, or a destination configured in website rules.
+- Diagnose browser permissions, desktop bridge connectivity and on-page controls from the extension popup.
+
 ## 0.5.0
 
 - Added video quality estimates, HDR and high-frame-rate options, audio extraction, format conversion, multiple audio and subtitle tracks, clips, previews, YouTube collection imports and recording for compatible public HLS streams.

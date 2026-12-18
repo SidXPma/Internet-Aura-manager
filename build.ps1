@@ -26,15 +26,34 @@ try {
     $export = Start-Process -FilePath $app -ArgumentList '--export-extensions' -WindowStyle Hidden -Wait -PassThru
     if ($export.ExitCode -ne 0) { throw 'Could not export browser extensions.' }
 
-    $assets = @('manifest.json', 'background.js', 'video.js', 'popup.js', 'popup.css', 'popup.html', 'icon.png')
+    $assets = @('manifest.json', 'background.js', 'common.js', 'scan.js', 'video.js', 'popup.js', 'popup.css', 'popup.html', 'icon.png')
     foreach ($browser in @('Chromium','Firefox')) {
         $base = Join-Path $output "Browser\$browser"
         $files = foreach ($asset in $assets) { Join-Path $base $asset }
         Compress-Archive -LiteralPath $files -DestinationPath (Join-Path $output "Aura-$browser.zip") -Force
     }
 
+
+    # Chrome and Edge take the same store upload. Keep the unpacked key in
+    # the ZIP users load locally, and let each store assign its own ID.
+    $store = Join-Path $output 'Store'
+    $stage = Join-Path $store 'Chromium'
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    foreach ($asset in $assets) {
+        Copy-Item -LiteralPath (Join-Path $output "Browser\Chromium\$asset") -Destination $stage -Force
+    }
+    $storeManifestPath = Join-Path $stage 'manifest.json'
+    $storeManifest = Get-Content -LiteralPath $storeManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $storeManifest.PSObject.Properties.Remove('key')
+    [IO.File]::WriteAllText($storeManifestPath, ($storeManifest | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+    $storeCommonPath = Join-Path $stage 'common.js'
+    $storeCommon = [IO.File]::ReadAllText($storeCommonPath)
+    if (!$storeCommon.Contains('const storeBuild = false;')) { throw 'The store package marker is missing.' }
+    [IO.File]::WriteAllText($storeCommonPath, $storeCommon.Replace('const storeBuild = false;', 'const storeBuild = true;'), [Text.UTF8Encoding]::new($false))
+    Export-AuraArchive (Join-Path $store 'Aura-Chromium-Store.zip') $assets $stage
+
     Copy-Item -LiteralPath '.\README.md', '.\ui\LICENSE-lucide.txt', '.\Install-VideoTools.ps1', '.\CHANGELOG.md' -Destination $output -Force
-    $guide = @('docs/light.png','docs/dark.png','docs/monitor.png','docs/widget.png','docs/extension.png','docs/quality-menu.png','docs/Speed.md','docs/speed-results.json','docs/Testing.md','docs/Logo.md','docs/REA.md','docs/Release.md','extension/icon.png','ui/LICENSE-lucide.txt')
+    $guide = @('docs/light.png','docs/dark.png','docs/monitor.png','docs/widget.png','docs/extension.png','docs/quality-menu.png','docs/Speed.md','docs/speed-results.json','docs/Testing.md','docs/Logo.md','docs/REA.md','docs/Release.md','docs/BrowserStores.md','docs/BrowserPrivacy.md','extension/icon.png','ui/LICENSE-lucide.txt')
     $portable = @('Internet Aura Manager.exe','README.md','LICENSE-lucide.txt','Aura-Chromium.zip','Aura-Firefox.zip','Install-VideoTools.ps1','CHANGELOG.md')
     Export-AuraArchive "$output\Internet-Aura-Manager-win64.zip" $portable $output
     $archive = [IO.Compression.ZipFile]::Open("$output\Internet-Aura-Manager-win64.zip", [IO.Compression.ZipArchiveMode]::Update)

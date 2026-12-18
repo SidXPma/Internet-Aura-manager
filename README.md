@@ -113,6 +113,13 @@ Pin the extension and look for **Connected**. Right-click a link, image or media
 
 To disconnect, use **Disable bridge** and remove the add-on from each browser. Disable the bridge before deleting the executable.
 
+### Browser workflows
+
+- **Find media** and **On-page panel** list direct media links exposed by the current page. The floating panel stays open while you work in the tab. Play the media first if the page loads links on demand. Site access and browser restrictions determine which tabs can be scanned.
+- **Page images** selects up to 500 discoverable HTTP or HTTPS images from the current page. Use the filter and checkboxes to review the batch. Only **Send to manager** submits it.
+- **Settings for this site** overrides the video button and automatic handoff for the current hostname. **Destination** offers Windows folders and folders configured in Aura website rules. **Aura default** uses the queue's destination and applicable website rule.
+- **Connection help** checks Windows, the desktop bridge and site access. Browser listings require separate store publication. See the [browser store guide](docs/BrowserStores.md) and [privacy notice](docs/BrowserPrivacy.md).
+
 ## Additional download types
 
 In **Add download**, choose a format in **Save as**.
@@ -154,6 +161,7 @@ npm.cmd install --prefix .lab --ignore-scripts --no-audit --no-fund playwright-c
 $env:NODE_PATH = (Resolve-Path .lab/node_modules).Path
 $env:AURA_EXE = (Resolve-Path 'dist/Internet Aura Manager.exe').Path
 node tests/setup.cjs
+node tests/browser-batch.cjs
 node tests/windows.cjs
 node tests/desktop.cjs
 node tests/media.cjs

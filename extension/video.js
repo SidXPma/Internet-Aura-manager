@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const api = globalThis.browser || chrome;
+  const { api } = Aura;
   // Runs in an isolated extension world. No page messages, requests or cookies.
   const youtube = /^(?:(?:www|m|music)\.)?youtube\.com$|^(?:www\.)?youtube-nocookie\.com$/i.test(
     location.hostname,
@@ -73,6 +73,7 @@
   function source(video) {
     if (video.mediaKeys || video.querySelector("video")?.mediaKeys) return "";
     if (youtube) {
+      if (Aura.storeBuild) return "";
       const parts = location.pathname.split("/");
       const id =
         parts[1] === "watch"
@@ -86,16 +87,12 @@
     for (const raw of [video.currentSrc, video.src, video.querySelector("source[src]")?.src]) {
       try {
         const url = new URL(raw);
-        if (
-          /^https?:$/.test(url.protocol) &&
-          !url.username &&
-          !url.password &&
-          !/(^|\.)googlevideo\.com$/i.test(url.hostname)
-        )
-          return url.href;
+        if (Aura.downloadable(url.href) && !/(^|\.)googlevideo\.com$/i.test(url.hostname)) return url.href;
       } catch {}
     }
-    return video.currentSrc?.startsWith("blob:") && /^https?:$/.test(location.protocol) ? location.href : "";
+    return !Aura.storeBuild && video.currentSrc?.startsWith("blob:") && /^https?:$/.test(location.protocol)
+      ? location.href
+      : "";
   }
   const pageVideo = () => youtube || current === location.href;
   async function download(event, quality, selected = current, page = pageVideo()) {
@@ -292,8 +289,136 @@
     document.addEventListener(type, schedule, true);
   window.addEventListener("scroll", schedule, { passive: true, capture: true });
   window.addEventListener("resize", schedule, { passive: true });
-  api.storage.local.get("showVideo").then((p) => configure(p.showVideo));
+
+  let siteKey = Aura.siteKey(location.href);
+  async function refreshPreferences() {
+    try {
+      const prefs = await api.runtime.sendMessage({ action: "sitePreferences" });
+      if (prefs?.ok) {
+        siteKey = prefs.siteKey || siteKey;
+        configure(prefs.showVideo);
+        return;
+      }
+    } catch {}
+    configure((await Aura.settings(location.href)).showVideo);
+  }
+  refreshPreferences().catch(() => {});
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes.showVideo) configure(changes.showVideo.newValue);
+    if (area === "local" && (changes.showVideo || changes[siteKey])) refreshPreferences().catch(() => {});
+  });
+
+  let floating = null;
+  function openMediaPanel() {
+    if (floating?.isConnected) {
+      floating.shadowRoot.querySelector("button").focus();
+      return;
+    }
+    const host = document.createElement("div");
+    host.setAttribute("data-aura-media-panel", "");
+    host.style.cssText =
+      "all:initial!important;position:fixed!important;right:14px!important;bottom:14px!important;z-index:2147483647!important;";
+    const shadow = host.attachShadow({ mode: "open" });
+    element("style", shadow).textContent =
+      ":host{color-scheme:light dark}*{box-sizing:border-box}" +
+      "section{font:13px/1.45 'Segoe UI',sans-serif;width:min(360px,calc(100vw - 28px));background:light-dark(#fff,#191a28);color:light-dark(#191c32,#f2f1ff);padding:14px;border:1px solid #928eb66b;border-radius:14px;box-shadow:0 4px 30px #16132f60}" +
+      "header,footer{display:flex;align-items:center;gap:6px}strong{flex:1;font-size:15px}button{font:inherit;font-weight:600;padding:6px 9px;cursor:pointer;background:light-dark(#efedf9,#2c2a41);color:inherit;border:0;border-radius:6px}" +
+      "button:focus-visible{outline:2px solid #7566f0}button:disabled{opacity:.5;cursor:default}footer button:last-child{background:#5946d8;color:white;margin-left:auto}" +
+      ".results{overflow:auto;max-height:min(235px,40vh);margin:9px 0}label{display:flex;gap:7px;align-items:center;padding:4px}label span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+      "output{display:block;margin:7px 0;font-size:12px;overflow-wrap:anywhere;color:light-dark(#4b4765,#c5bfe6)}";
+    const panel = element("section", shadow);
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Aura media on this page");
+    const header = element("header", panel);
+    element("strong", header, "Media on this page");
+    const refresh = element("button", header, "Refresh");
+    const dismiss = element("button", header, "Close");
+    const list = element("div", panel);
+    list.className = "results";
+    const result = element("output", panel);
+    result.setAttribute("role", "status");
+    const footer = element("footer", panel);
+    const all = element("button", footer, "Select all");
+    const send = element("button", footer, "Send selected");
+    let choices = [];
+    let pending = false;
+    const count = () => {
+      const picked = choices.filter((entry) => entry.checked).length;
+      send.disabled = pending || picked === 0;
+      result.textContent = picked + " selected · " + choices.length + " found";
+      all.textContent = choices.length && picked === choices.length ? "Clear selection" : "Select all";
+      all.disabled = choices.length === 0;
+    };
+    function scan() {
+      choices = [];
+      list.replaceChildren();
+      const urls = globalThis.auraScan("media").filter(Aura.downloadable);
+      for (const link of urls) {
+        const row = element("label", list);
+        const box = element("input", row);
+        box.type = "checkbox";
+        box.value = link;
+        box.onchange = count;
+        choices.push(box);
+        const url = new URL(link);
+        const name = url.pathname.split("/").pop() || url.hostname;
+        element("span", row, name + " · " + url.hostname).title = url.origin + url.pathname;
+      }
+      count();
+      if (!choices.length) result.textContent = "No direct media found. Try playing the media first.";
+    }
+    refresh.onclick = (event) => {
+      if (event.isTrusted && !pending) scan();
+    };
+    dismiss.onclick = () => host.remove();
+    shadow.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        host.remove();
+      }
+    });
+    all.onclick = (event) => {
+      if (!event.isTrusted) return;
+      const checked = !choices.every((entry) => entry.checked);
+      for (const entry of choices) entry.checked = checked;
+      count();
+    };
+    send.onclick = async (event) => {
+      if (!event.isTrusted || pending) return;
+      const selected = choices.filter((entry) => entry.checked);
+      if (!selected.length) return;
+      pending = true;
+      refresh.disabled = true;
+      count();
+      result.textContent = "Sending to Aura…";
+      try {
+        const reply = await api.runtime.sendMessage({
+          action: "downloadBatch",
+          urls: selected.map((entry) => entry.value),
+        });
+        if (!reply?.ok) throw Error(reply?.error || "The desktop bridge did not respond.");
+        for (const entry of selected) entry.checked = false;
+        count();
+        result.textContent = selected.length + " sent to Aura.";
+      } catch (error) {
+        result.textContent = error.message;
+      } finally {
+        pending = false;
+        refresh.disabled = false;
+        send.disabled = !choices.some((entry) => entry.checked);
+      }
+    };
+    floating = host;
+    document.documentElement.append(host);
+    scan();
+    refresh.focus();
+  }
+
+  api.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id !== api.runtime.id || window !== window.top) return;
+    if (message?.action === "checkMediaPanel") respond({ ok: true });
+    if (message?.action === "openMediaPanel") {
+      openMediaPanel();
+      respond({ ok: true });
+    }
   });
 })();

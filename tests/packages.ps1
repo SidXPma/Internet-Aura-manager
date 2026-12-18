@@ -18,9 +18,23 @@ try {
     $archives = @{
         'Internet-Aura-Manager-win64' = @('Internet Aura Manager.exe','README.md','Install-VideoTools.ps1','Aura-Chromium.zip','Aura-Firefox.zip')
         'Internet-Aura-Manager-source' = @('Cargo.toml','Cargo.lock','src/main.rs','src/setup.rs','src/native.rs','src/updates.rs','src/widget.rs','ui/widget.html','tests/packages.ps1','build.ps1','.github/workflows/windows.yml','.github/workflows/release.yml')
-        'Aura-Chromium' = @('manifest.json','background.js','popup.html','popup.js','popup.css','icon.png','video.js')
-        'Aura-Firefox' = @('manifest.json','background.js','popup.html','popup.js','popup.css','icon.png','video.js')
+        'Aura-Chromium' = @('manifest.json','background.js','common.js','scan.js','popup.html','popup.js','popup.css','icon.png','video.js')
+        'Aura-Firefox' = @('manifest.json','background.js','common.js','scan.js','popup.html','popup.js','popup.css','icon.png','video.js')
     }
+    $store = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath (Join-Path $OutputDirectory 'Store/Aura-Chromium-Store.zip')).Path)
+    try {
+        $reader = [IO.StreamReader]::new($store.GetEntry('manifest.json').Open())
+        try { $upload = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        if ($upload.key -or $upload.version -ne $manifest.version) { throw 'Unexpected store manifest.' }
+        foreach ($name in $archives['Aura-Chromium']) {
+            if (!$store.GetEntry($name)) { throw "Missing $name in store upload." }
+        }
+        $reader = [IO.StreamReader]::new($store.GetEntry('common.js').Open())
+        try {
+            if (!$reader.ReadToEnd().Contains('const storeBuild = true;')) { throw 'Missing store restrictions.' }
+        } finally { $reader.Dispose() }
+        Write-Host 'Verified Chromium store upload'
+    } finally { $store.Dispose() }
     foreach ($entry in $archives.GetEnumerator()) {
         $file = (Resolve-Path -LiteralPath (Join-Path $OutputDirectory ($entry.Key + '.zip'))).Path
         $zip = [IO.Compression.ZipFile]::OpenRead($file)
