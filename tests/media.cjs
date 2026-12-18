@@ -9,6 +9,12 @@ fs.mkdirSync(".lab", { recursive: true });
 const root = fs.mkdtempSync(path.resolve(".lab/media-"));
 const source = path.join(root, "source");
 fs.mkdirSync(source);
+const profileTools = path.join(root, "Tools");
+fs.mkdirSync(profileTools);
+for (const name of ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe"]) {
+  const from = path.join(tools, name);
+  if (fs.existsSync(from)) fs.copyFileSync(from, path.join(profileTools, name));
+}
 const exe = path.resolve(process.env.AURA_EXE || "target/release/aura.exe");
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

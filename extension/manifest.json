@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Internet Aura Manager",
   "author": "Sidhant",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Download files, discover video and audio, or save pages for offline reading in Internet Aura Manager on Windows.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAneT/Sjaf7/+xTKEdirc4Hh6gQC4n9yNOKy9JNtCu/7VY75Hg8Mn+zlxQeUTwRQKFAiHVvGVcZz18q1X++hSOwLCspA9d/JtxCDtDgyM/GZ0Ekb0s0BWPCzl0iDfA4CqJ0jUus+QyQxWRRR4ys9pIi5LBEUHNNHxhK6RJrmrAWHzEVX4a9wTPxT8zGuzH5018WYfR1z794BU5lLfJU8zS3HM5ctcgOlyRof2ii/R2GrtQn3WJ93pj1mCvowak+UzvwdtGHj7HbPG604+KDkLLN+1yZ1j5GAkrbrszq+XkG4vvx8/MJSIz36ICrXovS0GXlxO69QN/kE/aBq/YI/mzZQIDAQAB",
   "icons": {"128": "icon.png"},

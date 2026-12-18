@@ -17,6 +17,7 @@ mod setup;
 mod smart;
 mod transfer;
 mod updates;
+mod video_tools;
 mod webdav;
 mod widget;
 mod youtube;
@@ -61,11 +62,17 @@ fn main() {
                 && !args.iter().any(|s| {
                     matches!(
                         s.as_str(),
-                        "--no-launch" | "--register-install" | "--finish-update"
+                        "--no-launch"
+                            | "--register-install"
+                            | "--finish-update"
+                            | "--install-video-tools"
+                            | "--refresh-video-tools"
                     )
                 })
             {
                 report(e);
+            } else {
+                eprintln!("{e:#}");
             }
             std::process::exit(1);
         }
@@ -83,6 +90,7 @@ fn main() {
     if let Err(e) = desktop(
         args.first().is_some_and(|a| a == "--handoff"),
         args.first().is_some_and(|a| a == "--welcome"),
+        args.iter().any(|a| a == "--skip-video-tools"),
     ) {
         report(e);
     }
@@ -100,7 +108,7 @@ fn theme(dark: bool) -> Option<Theme> {
     Some(if dark { Theme::Dark } else { Theme::Light })
 }
 
-fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
+fn desktop(handoff: bool, mut welcome: bool, skip_video_tools: bool) -> Result<()> {
     let root = browser::root()?;
     let lock = OpenOptions::new()
         .create(true)
@@ -226,6 +234,7 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
     let mut updater = updates::Manager::default();
     let mut api = None;
     let mut api_requested = false;
+    let mut installing_video_tools = false;
     let installed = setup::installed(&root);
     let isolated = std::env::var_os("AURA_DATA_DIR").is_some();
     let proxy = events.create_proxy();
@@ -386,6 +395,25 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                     let ok = tray.message(NAME, "Download notifications are ready.", false);
                     emit(json!({"type":"testNotification","ok":ok}));
                 }
+                "setupVideoTools" | "updateVideoTools" => {
+                    let refresh = command == "updateVideoTools";
+                    if !installing_video_tools && (refresh || !skip_video_tools) {
+                        installing_video_tools = true;
+                        let root = root.clone();
+                        let proxy = proxy.clone();
+                        emit(json!({"type":"videoTools","busy":true,"message":"Preparing video tools. You can keep using Aura."}));
+                        runtime.spawn(async move {
+                            let result = video_tools::install(&root, refresh).await;
+                            let message = match result {
+                                Ok(_) => "Video tools are ready.".into(),
+                                Err(error) => format!("{error:#}"),
+                            };
+                            let _ = proxy.send_event(Notice::Data(json!({
+                                "type":"videoTools", "busy":false, "message":message
+                            })));
+                        });
+                    }
+                }
                 "settingsBackup" | "settingsRestore" => {
                     let sender = sender.clone();
                     let save = command == "settingsBackup";
@@ -419,6 +447,9 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                 _ => {}
             },
             Event::UserEvent(Notice::Data(mut data)) => {
+                if data["type"] == "videoTools" {
+                    installing_video_tools = false;
+                }
                 if data["type"] == "state"
                     && let Ok(next) =
                         serde_json::from_value::<model::Settings>(data["settings"].clone())

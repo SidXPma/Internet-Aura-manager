@@ -130,17 +130,15 @@ impl Drop for VideoWork {
     }
 }
 
-fn tools() -> Result<PathBuf> {
-    let folder = dirs::data_local_dir()
-        .context("Local AppData unavailable")?
-        .join("Internet Aura Manager/Tools");
-    ensure!(
-        ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"]
-            .iter()
-            .all(|tool| folder.join(tool).is_file()),
-        "Install the video tools with Install-VideoTools.ps1, then retry."
-    );
-    Ok(folder)
+async fn tools(require_runtime: bool) -> Result<PathBuf> {
+    let root = crate::browser::root()?;
+    let folder = crate::video_tools::directory(&root);
+    if crate::video_tools::core_present(&folder)
+        && (!require_runtime || folder.join("deno.exe").is_file())
+    {
+        return Ok(folder);
+    }
+    crate::video_tools::install(&root, false).await
 }
 
 fn helper(tools: &Path, folder: &Path) -> Command {
@@ -154,12 +152,10 @@ fn helper(tools: &Path, folder: &Path) -> Command {
         "--no-cache-dir",
         "--no-js-runtimes",
     ]);
-    let node = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .map(|p| p.join("nodejs/node.exe"));
-    if let Some(node) = node.filter(|p| p.is_file()) {
+    let deno = tools.join("deno.exe");
+    if deno.is_file() {
         cmd.arg("--js-runtimes")
-            .arg(format!("node:{}", node.display()));
+            .arg(format!("deno:{}", deno.display()));
     }
 
     cmd.arg("--ffmpeg-location").arg(tools).args([
@@ -285,8 +281,9 @@ pub async fn qualities(input: &str) -> Result<VideoInfo> {
         matches!(url.scheme(), "http" | "https"),
         "Use a public video page."
     );
-    let page = canonical(&url)?.unwrap_or(url);
-    let tools = tools()?;
+    let youtube = canonical(&url)?;
+    let tools = tools(youtube.is_some()).await?;
+    let page = youtube.unwrap_or(url);
     let work = tempfile::tempdir()?;
     let mut command = helper(&tools, work.path());
     command.args(["--no-playlist","--playlist-end","1","--simulate",
@@ -374,7 +371,7 @@ pub async fn collection(input: &str) -> Result<Vec<Value>> {
         let id = percent_encoding::percent_decode_str(id).decode_utf8()?;
         path.push(&id).push("videos");
     }
-    let tools = tools()?;
+    let tools = tools(true).await?;
     let work = tempfile::tempdir()?;
     let mut cmd = helper(&tools, work.path());
     cmd.args([
@@ -662,13 +659,16 @@ async fn package(dir: &Path, media: &Path, options: &Options, metadata: Value) -
 
 impl Transfer {
     pub(crate) async fn youtube(&self, url: Url) -> Result<()> {
-        let watch = canonical(&url)?.unwrap_or(url);
+        let youtube = canonical(&url)?;
+        let needs_runtime = youtube.is_some();
+        let watch = youtube.unwrap_or(url);
         ensure!(
             matches!(watch.scheme(), "http" | "https"),
             "Choose a public video page"
         );
         let source = watch.host_str().unwrap_or("Video");
-        let tools = tools()?;
+        self.job.lock().unwrap().phase = "Preparing video tools".into();
+        let tools = tools(needs_runtime).await?;
         let (folder, quality, options, path) = {
             let mut j = self.job.lock().unwrap();
             j.phase = "Finding video".into();

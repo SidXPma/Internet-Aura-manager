@@ -15,7 +15,7 @@ function install() {
     assert.equal(result.status, 0, file + " " + args[0]);
     return result.stdout;
   }
-  run(installer, ["--no-launch"]);
+  run(installer, ["--no-launch", "--skip-video-tools"]);
   assert.ok(fs.readFileSync(installer).equals(fs.readFileSync(exe)));
   for (const browser of ["Chromium", "Firefox"]) {
     const host = JSON.parse(
@@ -40,7 +40,7 @@ function install() {
   assert.deepEqual(JSON.parse(answer.subarray(4)), { ok: true, version });
   const marker = path.join(root, "keep.txt");
   fs.writeFileSync(marker, "existing user data");
-  run(installer, ["--no-launch"]);
+  run(installer, ["--no-launch", "--skip-video-tools"]);
   run(exe, ["--finish-update"]);
   assert.equal(fs.readFileSync(marker, "utf8"), "existing user data");
   console.log(

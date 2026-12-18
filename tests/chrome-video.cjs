@@ -13,6 +13,12 @@ const data = path.join(process.env.LOCALAPPDATA, app);
 const installed = path.join(process.env.LOCALAPPDATA, "Programs", app, app + ".exe");
 const extension = path.join(data, "Browser", "Chromium");
 const tools = path.join(data, "Tools");
+const profileTools = path.join(root, "Tools");
+fs.mkdirSync(profileTools);
+for (const name of ["yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe", "deno.exe"]) {
+  const from = path.join(tools, name);
+  if (fs.existsSync(from)) fs.copyFileSync(from, path.join(profileTools, name));
+}
 const fixture = path.join(root, "aura-test.mp4");
 const server = http.createServer((req, res) => {
   if (req.url === "/story") {

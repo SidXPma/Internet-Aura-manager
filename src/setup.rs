@@ -77,7 +77,7 @@ fn register(root: &Path, initial: bool) -> Result<()> {
     )?;
     Ok(())
 }
-fn install(root: &Path, quiet: bool) -> Result<()> {
+fn install(root: &Path, quiet: bool, skip_video_tools: bool) -> Result<()> {
     let target = location(root)?;
     let parent = target.parent().unwrap();
     fs::create_dir_all(parent)?;
@@ -105,11 +105,28 @@ fn install(root: &Path, quiet: bool) -> Result<()> {
         "Browser registration or Start menu setup failed"
     );
     drop(lock);
-    if !quiet {
-        Command::new(target).arg("--welcome").spawn()?;
+    let mut next = Command::new(target);
+    if quiet {
+        if !skip_video_tools && let Err(error) = install_video_tools(root, false) {
+            eprintln!("{error:#}");
+        }
+    } else {
+        next.arg("--welcome");
+        if skip_video_tools {
+            next.arg("--skip-video-tools");
+        }
+        next.spawn()?;
     }
     Ok(())
 }
+
+fn install_video_tools(root: &Path, refresh: bool) -> Result<PathBuf> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(crate::video_tools::install(root, refresh))
+}
+
 fn uninstall(root: &Path) -> Result<()> {
     ensure!(
         installed(root),
@@ -156,9 +173,16 @@ pub fn handle(args: &[String]) -> Result<bool> {
         Some("--register-install") => register(&browser::root()?, true)?,
         Some("--finish-update") => register(&browser::root()?, false)?,
         Some("--uninstall") => uninstall(&browser::root()?)?,
-        _ if installer || arg == Some("--install") => {
-            install(&browser::root()?, args.iter().any(|s| s == "--no-launch"))?
+        Some("--install-video-tools" | "--refresh-video-tools") => {
+            let folder =
+                install_video_tools(&browser::root()?, arg == Some("--refresh-video-tools"))?;
+            println!("Video tools ready in {}", folder.display());
         }
+        _ if installer || arg == Some("--install") => install(
+            &browser::root()?,
+            args.iter().any(|s| s == "--no-launch"),
+            args.iter().any(|s| s == "--skip-video-tools"),
+        )?,
         _ => return Ok(false),
     }
     Ok(true)

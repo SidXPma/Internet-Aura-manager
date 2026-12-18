@@ -58,6 +58,8 @@ let installed = false,
   apiPath = "",
   shutdownArmed = false,
   updateMessage = "",
+  videoToolsStatus = "",
+  videoToolsBusy = false,
   clipLink = "",
   clipTimer;
 let jobs = [],
@@ -740,7 +742,9 @@ function prefs() {
       (installed ? "<div>" + btn("checkUpdates", "Check for updates", "refresh-cw") + "</div>" : "") +
       '<p class="small" id="updateStatus" role="status">' +
       esc(updateMessage) +
-      '</p><div class="box"><strong>Browser updates</strong>Load the unpacked extension from the Browser extension panel. Keep it in that folder so it can reload new files. Browsers may ask you to approve new permissions.</div></section>' +
+      '</p><div class="box"><strong>Browser updates</strong>Load the unpacked extension from the Browser extension panel. Keep it in that folder so it can reload new files. Browsers may ask you to approve new permissions.</div><div>' +
+      btn("updateVideoTools", "Install or update video tools", "refresh-cw", "", videoToolsBusy ? "disabled" : "") +
+      '</div><p class="small" id="videoToolsStatus" role="status">' + esc(videoToolsStatus) + "</p></section>" +
       '<section class="preferences" hidden><p id="networkStatus" class="small" role="status">' +
       networkStatus() +
       "</p>" +
@@ -955,6 +959,7 @@ document.addEventListener("click", async (e) => {
       break;
     case "widget":
     case "checkUpdates":
+    case "updateVideoTools":
     case "testNotification":
     case "settingsBackup":
     case "settingsRestore":
@@ -1375,6 +1380,15 @@ window.receive = (data) => {
       if (modal === "prefs") $("updateStatus").textContent = updateMessage;
       else if (updateMessage.includes("verified") && !modal) toast(updateMessage);
       break;
+    case "videoTools": {
+      videoToolsStatus = data.message;
+      videoToolsBusy = !!data.busy;
+      if ($("videoToolsStatus")) $("videoToolsStatus").textContent = videoToolsStatus;
+      const button = $("form").querySelector('[data-cmd="updateVideoTools"]');
+      if (button) button.disabled = videoToolsBusy;
+      if (!videoToolsBusy && modal !== "prefs") toast(videoToolsStatus);
+      break;
+    }
     case "testNotification":
       if ($("notificationStatus"))
         $("notificationStatus").textContent = data.ok
@@ -1415,7 +1429,10 @@ window.receive = (data) => {
       $("warning").hidden = !data.warning;
       $("warning").textContent = data.warning || "";
       render();
-      if (data.welcome) browser();
+      if (data.welcome) {
+        browser();
+        desktop("setupVideoTools");
+      }
       break;
     case "preview":
       if (modal === "preview" && selected === data.id) {

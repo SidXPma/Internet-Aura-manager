@@ -2,6 +2,11 @@
 
 Internet Aura Manager by Sidhant
 
+## 0.7.1
+
+- Windows Setup prepares video tools in the background, including Deno for public YouTube videos. Aura downloads the tools from their publishers and verifies their SHA-256 checksums.
+- Missing tools install on the first video request, including in portable mode. Use Settings → Updates to refresh the tools or retry setup after going offline.
+
 ## 0.7.0
 
 - Verify server-provided SHA-256 digests before publishing direct HTTP downloads. Enable Microsoft Defender scanning for new transfers in Settings.
