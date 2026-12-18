@@ -54,6 +54,9 @@ const rates = [],
   histories = new Map();
 let installed = false,
   trayAvailable = false,
+  portable = false,
+  apiPath = "",
+  shutdownArmed = false,
   updateMessage = "",
   clipLink = "",
   clipTimer;
@@ -271,6 +274,8 @@ function progress(j) {
     label = icon("clock") + t(j.smart.start_when === "idle" ? "Waiting for idle" : "Waiting for unmetered");
   if (k === "queued" && future(j))
     label = icon("clock") + (j.recoveries ? "Retry · " : "") + esc(fmtDate(j.scheduled));
+  if (k === "queued" && !future(j) && j.smart?.start_when === "night")
+    label = icon("clock") + t("Waiting for nighttime");
   if (k === "downloading")
     label =
       j.phase === "Downloading"
@@ -634,6 +639,9 @@ const options = [
   "notifications",
   "clipboard",
   "updates",
+  "privacy_mode",
+  "defender_scan",
+  "local_api",
 ];
 function choice(key, title, hint = "", disabled = false) {
   return (
@@ -661,7 +669,7 @@ function prefs() {
   popup(
     "Settings",
     '<div class="tabs">' +
-      ["Downloads", "Desktop", "Updates", "Performance", "Appearance"]
+      ["Downloads", "Desktop", "Updates", "Performance", "Appearance", "Security"]
         .map((tab, i) => btn("tab", tab, "", "", 'data-tab="' + i + '" aria-pressed="' + (i === 0) + '"'))
         .join("") +
       "</div>" +
@@ -758,12 +766,27 @@ function prefs() {
       ) +
       '</section><section class="preferences" hidden>' +
       interfaceFields() +
+      '</section><section class="preferences" hidden>' +
+      choice("defender_scan", "Scan completed files with Microsoft Defender", "Scan before saving the final file. Requires Microsoft Defender Antivirus.") +
+      choice("privacy_mode", "Remove completed download history", "Clears completed entries and keeps only unfinished downloads. Saved files stay on disk.") +
+      '<label>Source watchlist <span class="small">· one hostname per line</span><textarea id="watchedHosts" spellcheck="false" placeholder="example.com">' +
+      esc(settings.watched_hosts?.join("\n")) +
+      '</textarea></label><div class="flex">' +
+      btn("settingsBackup", "Back up settings", "archive") +
+      btn("settingsRestore", "Restore settings", "rotate-cw") +
+      '</div><p class="small">Encrypted backups use this Windows account and computer.</p>' +
+      choice("local_api", "Enable local queue API", "Allows authorized tools on this computer to list, add, pause and resume downloads.") +
+      '<p class="small" id="apiStatus" role="status">' + esc(apiPath ? "Local API credentials: " + apiPath : "") + "</p>" +
       "</section>",
     cancel() + submit("Save settings"),
     "prefs",
   );
 }
 function bridgeControls() {
+  if (portable) {
+    update($("bridge"), "<p>Portable mode keeps Windows browser registration with the installed copy.</p>");
+    return;
+  }
   update(
     $("bridge"),
     '<div id="browser-state">' +
@@ -832,6 +855,7 @@ function showDetails() {
     if (j.status === "downloading") fields.push(["Speed", bytes(j.speed) + "/s"], ["Time left", eta(j)]);
   }
   if (j.expected) fields.push(["SHA-256", j.expected]);
+  if (j.verified_sha256) fields.push(["Verified SHA-256", j.verified_sha256]);
   const seconds =
     j.status === "downloading" && j.estimate && j.total > j.done
       ? Math.ceil((j.total - j.done) / j.estimate)
@@ -845,6 +869,7 @@ function showDetails() {
       progress(j) +
       (histories.has(j.id) || j.status === "downloading" ? chart(histories.get(j.id) || [], j.speed) : "") +
       (j.error ? '<div class="error">' + esc(j.error) + "</div>" : "") +
+      (j.sourceWarning ? '<div class="box">' + esc(j.sourceWarning) + "</div>" : "") +
       "<dl>" +
       fields.map(([name, value]) => "<dt>" + esc(t(name)) + "</dt><dd>" + esc(value) + "</dd>").join("") +
       "</dl>",
@@ -852,6 +877,7 @@ function showDetails() {
   update(
     $("detail-actions"),
     btn("copy", "Copy link", "copy", "plain") +
+      (j.url.startsWith("https:") ? btn("shareQr", "Share QR", "link-horizontal", "plain") : "") +
       (j.status !== "complete" ? btn("jobPolicy", "Transfer settings", "gauge", "plain") : "") +
       (["paused", "failed"].includes(j.status) ? btn("repair", "Repair", "rotate-cw", "plain") : "") +
       '<div class="space"></div>' +
@@ -930,9 +956,23 @@ document.addEventListener("click", async (e) => {
     case "widget":
     case "checkUpdates":
     case "testNotification":
+    case "settingsBackup":
+    case "settingsRestore":
     case "exit":
     case "hide":
       desktop(cmd);
+      break;
+    case "shareQr":
+      if (j) {
+        popup("Share download link", '<p class="small">Anyone who scans this code receives the full URL.</p><div id="shareQr" role="status">Generating QR code…</div>', "", "shareQr");
+        desktop("shareQr", j.url);
+      }
+      break;
+    case "armShutdown":
+      popup("Shut down after downloads", "<p>Windows will shut down after all downloads finish. A 60-second countdown gives you time to cancel.</p>", cancel() + submit("Arm shutdown"), "shutdown");
+      break;
+    case "cancelShutdown":
+      send("shutdown", { armed: false });
       break;
     case "acceptLink":
       if (clipLink) add(clipLink);
@@ -1132,6 +1172,9 @@ document.addEventListener("click", async (e) => {
         btn("stats", "Statistics", "gauge", ""),
         btn("dashboard", "Show dashboard", "app-window", ""),
         btn("rules", "Website rules", "link-horizontal", ""),
+        shutdownArmed
+          ? btn("cancelShutdown", "Cancel shutdown", "", "")
+          : btn("armShutdown", "Shut down after downloads", "", "", jobs.some(active) ? "" : "disabled"),
         btn("reveal", "Open downloads", "folder-open", ""),
         btn("resume", "Resume paused", "play", "", jobs.some((j) => j.status === "paused") ? "" : "disabled"),
         btn(
@@ -1222,8 +1265,12 @@ $("form").onsubmit = (e) => {
         connections: +$("connections").value,
         dark: $("appearance").value === "Dark",
         interface: readInterface(),
+        watched_hosts: $("watchedHosts").value.split(/\r?\n/).map((host) => host.trim().toLowerCase()).filter(Boolean),
       },
     });
+  } else if (modal === "shutdown") {
+    send("shutdown", { armed: true });
+    $("dialog").close();
   } else {
     send(modal, { id: selected });
     $("dialog").close();
@@ -1298,13 +1345,24 @@ document.addEventListener("drop", (e) => {
   const text = raw
     .split(/\r?\n/)
     .map((v) => v.trim())
-    .filter((v) => /^(https?|ftp):\/\//i.test(v))
+    .filter((v) => /^(https?|s?ftp|ftps):\/\//i.test(v))
     .join("\n");
   if (!modal && text) add(text);
-  else if (!modal) toast("Drop an HTTP, HTTPS or FTP link.");
+  else if (!modal) toast("Drop an HTTP, HTTPS, FTP, FTPS or SFTP link.");
 });
 window.receive = (data) => {
   switch (data.type) {
+    case "settingsBackup":
+      toast(data.message);
+      break;
+    case "shareQr":
+      if (modal === "shareQr") {
+        const image = new Image(270, 270);
+        image.alt = "QR code for the download URL";
+        image.src = "data:image/svg+xml;base64," + data.image;
+        $("shareQr").replaceChildren(image);
+      }
+      break;
     case "openAdd":
       if (modal === "add" && data.text) {
         $("urls").value = [$("urls").value, data.text].filter(Boolean).join("\n");
@@ -1335,6 +1393,16 @@ window.receive = (data) => {
     case "state":
       installed = !!data.installed;
       trayAvailable = !!data.trayAvailable;
+      portable = !!data.portable;
+      apiPath = data.apiPath || "";
+      shutdownArmed = !!data.shutdownArmed;
+      $("shutdownBanner").hidden = !shutdownArmed;
+      if (shutdownArmed) {
+        $("shutdownStatus").textContent = data.shutdownCountdown
+          ? "Windows will shut down in " + data.shutdownCountdown + " seconds."
+          : "Shutdown is armed for when all downloads finish.";
+      }
+      if ($("apiStatus")) $("apiStatus").textContent = apiPath ? "Local API credentials: " + apiPath : "";
       ({ jobs, settings, connected, browserPath } = data);
       micaApplied = Boolean(data.micaApplied);
       applyAppearance();

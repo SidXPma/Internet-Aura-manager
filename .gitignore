@@ -1,6 +1,7 @@
 /target/
 /.lab/
 /dist/
+/AuraData/
 node_modules/
 .env
 .env.*

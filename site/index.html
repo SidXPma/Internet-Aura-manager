@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="author" content="Sidhant">
+  <meta name="description" content="Internet Aura Manager is an open-source Windows download manager with browser integration, resumable transfers and controls for public media.">
+  <title>Internet Aura Manager for Windows</title>
+  <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="site.css">
+  <script src="showcase.js" defer></script>
+</head>
+<body>
+  <header class="shell">
+    <a class="brand" href="./"><img src="assets/icon.png" width="30" height="30" alt=""> Internet Aura Manager</a>
+    <nav aria-label="Product"><a href="#showcase">Showcase</a><a href="#speed">Speed test</a><a href="https://github.com/SidXPma/Internet-Aura-manager">GitHub</a></nav>
+  </header>
+  <main class="shell">
+    <section class="intro">
+      <div>
+        <h1>Better control of every download.</h1>
+        <p>Pick what to download in your browser, choose a folder, and track every transfer in one Windows app.</p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-Setup.exe">Download for Windows</a>
+          <a href="https://github.com/SidXPma/Internet-Aura-manager/releases/latest">Release notes</a>
+        </div>
+        <small>Windows x64 with WebView2 · Unsigned installer</small>
+      </div>
+      <img class="hero-icon" src="assets/icon.png" width="180" height="180" alt="">
+    </section>
+    <section id="showcase" aria-labelledby="showcase-title">
+      <div class="section-heading"><h2 id="showcase-title">See it in action</h2>
+        <button id="play" type="button" aria-pressed="false">Play demo</button>
+      </div>
+      <div class="steps" aria-label="Choose a screen">
+        <button data-screen="light" aria-pressed="true">Transfers</button>
+        <button data-screen="extension" aria-pressed="false">Browser handoff</button>
+        <button data-screen="dark" aria-pressed="false">Dark mode</button>
+      </div>
+      <figure class="display">
+        <img id="screen" src="assets/light.png" alt="Internet Aura Manager desktop queue in light mode">
+        <figcaption id="caption">Pause and resume transfers, and see the speed and time remaining for each file.</figcaption>
+      </figure>
+    </section>
+    <section id="speed" aria-labelledby="speed-title">
+      <h2 id="speed-title">When parallel connections help</h2>
+      <p>Median of three 16 MiB transfers per setting on a local HTTP test server. Lower times are faster.</p>
+      <table>
+        <thead><tr><th scope="col">Server limit</th><th scope="col">1 stream</th><th scope="col">8 streams</th><th scope="col">16 streams</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">4 MiB/s per connection</th><td>4.050 s</td><td>0.552 s</td><td>0.327 s</td></tr>
+          <tr><th scope="row">8 MiB/s shared</th><td>2.056 s</td><td>2.060 s</td><td>2.052 s</td></tr>
+        </tbody>
+      </table>
+      <a href="https://github.com/SidXPma/Internet-Aura-manager/blob/main/docs/Speed.md">Test method and raw results</a>
+    </section>
+  </main>
+  <footer class="shell"><span>Built by Sidhant</span><a href="https://github.com/SidXPma/Internet-Aura-manager/blob/main/TODO.md">Roadmap</a><a href="https://github.com/SidXPma/Internet-Aura-manager/blob/main/CONTRIBUTING.md">Contribute</a></footer>
+</body>
+</html>

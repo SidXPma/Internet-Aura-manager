@@ -39,6 +39,10 @@ pub struct Settings {
     pub respect_metered: bool,
     pub low_memory: bool,
     pub battery_saver: bool,
+    pub privacy_mode: bool,
+    pub defender_scan: bool,
+    pub watched_hosts: Vec<String>,
+    pub local_api: bool,
     pub rules: Vec<crate::smart::Rule>,
     pub interface: crate::appearance::Options,
 }
@@ -64,6 +68,10 @@ impl Default for Settings {
             respect_metered: true,
             low_memory: false,
             battery_saver: true,
+            privacy_mode: false,
+            defender_scan: false,
+            watched_hosts: vec![],
+            local_api: false,
             rules: vec![],
             interface: Default::default(),
         }
@@ -85,6 +93,13 @@ impl Settings {
             ensure!(hosts.insert(&rule.host), "Use one rule per hostname.");
         }
         self.interface.validate()?;
+        ensure!(
+            self.watched_hosts.len() <= 100,
+            "Watch up to 100 hostnames."
+        );
+        for host in &self.watched_hosts {
+            crate::security::validate_host(host)?;
+        }
         check_dir(&self.folder)
     }
 }
@@ -151,7 +166,7 @@ impl TransferOptions {
         ensure!(self.mirrors.len() <= 7, "Enter up to seven mirror URLs.");
         for mirror in &self.mirrors {
             ensure!(
-                mirror.len() <= 8192 && parse_url(mirror)?.scheme() != "ftp",
+                mirror.len() <= 8192 && matches!(parse_url(mirror)?.scheme(), "http" | "https"),
                 "Mirror URLs must use HTTP or HTTPS."
             );
         }
@@ -163,7 +178,7 @@ impl TransferOptions {
         }
         ensure!(
             kind == Kind::File
-                && url.scheme() != "ftp"
+                && matches!(url.scheme(), "http" | "https")
                 && expected.len() == 64
                 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
             "Mirrors require a direct HTTP/HTTPS file and its published SHA-256 checksum."
@@ -194,6 +209,10 @@ pub struct Job {
     pub name: String,
     pub custom_name: bool,
     pub expected: String,
+    #[serde(skip)]
+    pub advertised_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_sha256: Option<String>,
     pub created: u64,
     pub scheduled: u64,
     pub finished: u64,
@@ -242,13 +261,14 @@ pub struct Add {
 }
 
 pub fn parse_url(input: &str) -> Result<Url> {
-    let url = Url::parse(input.trim()).context("Enter an HTTP, HTTPS or anonymous FTP link")?;
+    ensure!(input.trim().len() <= 8192, "The download URL is too long.");
+    let url = Url::parse(input.trim()).context("Enter an HTTP, HTTPS, FTP, FTPS or SFTP link")?;
     ensure!(
-        matches!(url.scheme(), "http" | "https" | "ftp")
+        matches!(url.scheme(), "http" | "https" | "ftp" | "ftps" | "sftp")
             && url.has_host()
-            && url.username().is_empty()
+            && (url.username().is_empty() || url.scheme() == "sftp")
             && url.password().is_none(),
-        "Use HTTP, HTTPS or anonymous FTP without embedded credentials"
+        "Use HTTP, HTTPS, FTP, FTPS or SFTP without embedded passwords."
     );
     Ok(url)
 }
@@ -355,7 +375,7 @@ impl Add {
                 let mut url = parse_url(input)?;
                 url.set_fragment(None);
                 let mut kind = self.kind.unwrap_or_else(|| {
-                    if url.scheme() == "ftp" {
+                    if !matches!(url.scheme(), "http" | "https") {
                         return Kind::File;
                     }
                     let path = url.path().to_ascii_lowercase();
@@ -376,8 +396,8 @@ impl Add {
                     }
                 }
                 ensure!(
-                    kind == Kind::File || url.scheme() != "ftp",
-                    "Offline pages and HLS require HTTP or HTTPS"
+                    kind == Kind::File || matches!(url.scheme(), "http" | "https"),
+                    "Media and offline pages require HTTP or HTTPS"
                 );
                 self.transfer.check_mirrors(kind, &url, &self.expected)?;
                 self.smart.validate(kind, &url)?;
@@ -437,6 +457,8 @@ impl Add {
                     name,
                     custom_name: custom,
                     expected: self.expected.to_ascii_lowercase(),
+                    advertised_sha256: None,
+                    verified_sha256: None,
                     created: now(),
                     scheduled: self.scheduled,
                     finished: 0,
@@ -532,6 +554,9 @@ impl State {
                     Status::Paused
                 };
             }
+        }
+        if state.settings.privacy_mode {
+            state.jobs.retain(|job| job.status != Status::Complete);
         }
         Ok(state)
     }

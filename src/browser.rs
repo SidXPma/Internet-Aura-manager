@@ -46,6 +46,11 @@ const KEYS: &[&str] = &[
 pub fn root() -> Result<PathBuf> {
     let root = if let Some(path) = env::var_os("AURA_DATA_DIR") {
         PathBuf::from(path)
+    } else if portable() {
+        env::current_exe()?
+            .parent()
+            .context("Could not locate the application folder.")?
+            .join("AuraData")
     } else {
         dirs::data_local_dir()
             .context("Local AppData unavailable")?
@@ -53,6 +58,10 @@ pub fn root() -> Result<PathBuf> {
     };
     fs::create_dir_all(root.join("inbox"))?;
     Ok(root)
+}
+
+pub fn portable() -> bool {
+    env::args().any(|arg| arg == "--portable")
 }
 
 pub fn folder(root: &Path, firefox: bool) -> PathBuf {
@@ -65,6 +74,9 @@ fn key(base: &str) -> String {
 }
 
 pub fn enabled(root: &Path) -> bool {
+    if portable() {
+        return false;
+    }
     let Ok(exe) = env::current_exe() else {
         return false;
     };
@@ -135,10 +147,18 @@ pub fn stage(root: &Path) -> Result<()> {
 }
 
 pub fn install_chrome(root: &Path) -> Result<()> {
+    ensure!(
+        !portable(),
+        "Open the installed copy to register the browser bridge."
+    );
     register(root, true, &KEYS[..1])
 }
 
 pub fn configure(root: &Path, on: bool) -> Result<()> {
+    ensure!(
+        !portable(),
+        "Portable mode leaves browser registration with the installed copy."
+    );
     register(root, on, KEYS)
 }
 
@@ -337,17 +357,24 @@ fn deliver(message: &Value) -> Result<()> {
     );
     for url in urls {
         ensure!(
-            parse_url(url)?.scheme() != "ftp",
-            "Paste FTP links directly into the desktop app"
+            matches!(parse_url(url)?.scheme(), "http" | "https"),
+            "Paste FTP, FTPS and SFTP links directly into the desktop app."
         );
     }
+    submit(&batch)
+}
+
+pub fn submit(batch: &Incoming) -> Result<()> {
     let root = root()?;
-    let path = enqueue(&root, &batch)?;
+    let path = enqueue(&root, batch)?;
     let mut cmd = Command::new(env::current_exe()?);
     cmd.arg("--handoff")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if portable() {
+        cmd.arg("--portable");
+    }
     // The browser manages its short-lived native host. The desktop window
     // should outlive that process even on a cold start.
     let launch = cmd

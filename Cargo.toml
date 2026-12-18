@@ -1,7 +1,8 @@
 [package]
 name = "aura"
 authors = ["Sidhant"]
-version = "0.6.0"
+version = "0.7.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.89"
 description = "Windows download manager with resumable transfers, browser integration and public video downloads"
@@ -12,6 +13,7 @@ publish = false
 [dependencies]
 base64 = "0.22"
 anyhow = "1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 dirs = "6"
 futures-util = "0.3"
 percent-encoding = "2"
@@ -20,11 +22,14 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+subtle = "2"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+roxmltree = "0.21"
 self-replace = "1.5"
 tao = "0.34"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "fs", "time", "macros", "sync", "net", "io-util", "process"] }
-windows-sys = {version = "0.61", features = ["Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_Security","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_DataExchange","Win32_System_Memory","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_Controls","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_Power","Win32_Storage_FileSystem"]}
+windows-sys = {version = "0.61", features = ["Win32_Foundation","Win32_System_JobObjects","Win32_System_Threading","Win32_Security","Win32_Security_Cryptography","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_DataExchange","Win32_System_Memory","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_Controls","Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock","Win32_System_Power","Win32_System_SystemInformation","Win32_Storage_FileSystem"]}
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 winreg = "0.55"

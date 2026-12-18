@@ -47,5 +47,7 @@ jobs:
             dist/Internet-Aura-Manager-source.zip
             dist/Aura-Chromium.zip
             dist/Aura-Firefox.zip
+            dist/Aura-scoop.json
+            dist/Aura-winget.yaml
             dist/SHA256SUMS.txt
           if-no-files-found: error

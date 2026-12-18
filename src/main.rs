@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod appearance;
 mod browser;
+mod control;
 mod ftp;
 mod hls;
 mod media;
@@ -10,10 +11,13 @@ mod offline;
 mod performance;
 mod preview;
 mod queue;
+mod secure_transfer;
+mod security;
 mod setup;
 mod smart;
 mod transfer;
 mod updates;
+mod webdav;
 mod widget;
 mod youtube;
 
@@ -34,7 +38,17 @@ use wry::{WebContext, WebViewBuilder};
 const NAME: &str = "Internet Aura Manager";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--portable")
+        .collect();
+    if args.first().is_some_and(|arg| arg == "--cli") {
+        if let Err(error) = control::cli(&args[1..]) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if browser::from_browser(&args) {
         let _ = browser::serve();
         return;
@@ -210,6 +224,8 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
     let mut tray = native::Tray::new(&window, events.create_proxy());
     let mut mini: Option<widget::Widget> = None;
     let mut updater = updates::Manager::default();
+    let mut api = None;
+    let mut api_requested = false;
     let installed = setup::installed(&root);
     let isolated = std::env::var_os("AURA_DATA_DIR").is_some();
     let proxy = events.create_proxy();
@@ -284,6 +300,22 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(Notice::Focus) => show(),
+            Event::UserEvent(Notice::Shutdown) => {
+                let result = std::env::var_os("SystemRoot")
+                    .context("Windows system directory unavailable.")
+                    .and_then(|root| {
+                        use std::os::windows::process::CommandExt;
+                        Ok(std::process::Command::new(
+                            std::path::PathBuf::from(root).join("System32/shutdown.exe"),
+                        )
+                        .args(["/s", "/t", "0"])
+                        .creation_flags(0x08000000)
+                        .spawn()?)
+                    });
+                if let Err(error) = result {
+                    emit(json!({"type":"error","message":format!("Could not schedule shutdown: {error}")}));
+                }
+            }
             Event::UserEvent(Notice::Finished(name, ok)) => {
                 if settings.notifications && !isolated {
                     tray.message(
@@ -354,6 +386,25 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                     let ok = tray.message(NAME, "Download notifications are ready.", false);
                     emit(json!({"type":"testNotification","ok":ok}));
                 }
+                "settingsBackup" | "settingsRestore" => {
+                    let sender = sender.clone();
+                    let save = command == "settingsBackup";
+                    std::thread::spawn(move || {
+                        let dialog = rfd::FileDialog::new().add_filter("Aura settings", &["aurabackup"]);
+                        let path = if save { dialog.set_file_name("Aura-settings.aurabackup").save_file() }
+                            else { dialog.pick_file() };
+                        if let Some(path) = path {
+                            let action = if save { Action::Backup { path } } else { Action::Restore { path } };
+                            let _ = sender.send(action);
+                        }
+                    });
+                }
+                "shareQr" => {
+                    match text.as_deref().context("Choose a link.").and_then(control::qr) {
+                        Ok(svg) => emit(json!({"type":"shareQr","image":base64::prelude::BASE64_STANDARD.encode(svg)})),
+                        Err(error) => emit(json!({"type":"error","message":error.to_string()})),
+                    }
+                }
                 "checkUpdates" | "scheduledCheck" => {
                     let manual = command == "checkUpdates";
                     if installed && (manual || settings.updates) {
@@ -391,6 +442,19 @@ fn desktop(handoff: bool, mut welcome: bool) -> Result<()> {
                         );
                     }
                     settings = next;
+                    if settings.local_api != api_requested {
+                        api_requested = settings.local_api;
+                        if api_requested {
+                            match control::Server::start(&root, sender.clone(), &runtime) {
+                                Ok(server) => api = Some(server),
+                                Err(error) => emit(json!({"type":"error","message":format!("Local API: {error:#}")})),
+                            }
+                        } else {
+                            api = None;
+                        }
+                    }
+                    data["apiPath"] = json!(api.as_ref().map(|_| root.join("api.json")));
+                    data["portable"] = json!(browser::portable());
                     data["micaApplied"] = json!(mica_applied);
                     data["trayAvailable"] = json!(tray.available);
                     data["installed"] = json!(installed);

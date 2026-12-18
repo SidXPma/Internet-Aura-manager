@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(node -p 'require("./extension/manifest.json").version')
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "${GITHUB_REF_NAME%%-beta.*}" = "v$version"
           commit=$(git rev-parse HEAD)
           run=$(gh run list --workflow windows.yml --branch main --event push \
             --commit "$commit" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
@@ -41,10 +41,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          visibility=()
+          manifests=(dist/Aura-scoop.json dist/Aura-winget.yaml)
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+            visibility+=(--prerelease --latest=false)
+            manifests=()
+            sed -i '/  Aura-scoop\.json\r\?$/d; /  Aura-winget\.yaml\r\?$/d' dist/SHA256SUMS.txt
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag \
+            "${visibility[@]}" --generate-notes \
             --title "Internet Aura Manager $GITHUB_REF_NAME for Windows" \
             --notes-file docs/Release.md \
             dist/Internet-Aura-Manager-Setup.exe \
             dist/Internet-Aura-Manager-win64.zip dist/SHA256SUMS.txt \
             dist/Aura-Chromium.zip dist/Aura-Firefox.zip \
-            dist/Internet-Aura-Manager-source.zip
+            dist/Internet-Aura-Manager-source.zip "${manifests[@]}"

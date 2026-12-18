@@ -77,6 +77,10 @@ const server = http.createServer((req, res) => {
     "Content-Type": "application/octet-stream",
     ETag: '"v' + (url === "change.zip" ? version : 1) + '"',
   };
+  if (url.startsWith("advertised-")) {
+    const digest = url === "advertised-ok.bin" ? Buffer.from(hash, "hex") : Buffer.alloc(32);
+    headers["Repr-Digest"] = "sha-256=:" + digest.toString("base64") + ":";
+  }
   if (url === "disposition") headers["Content-Disposition"] = "attachment; filename*=UTF-8''file%20name.bin";
   let status = 200;
   if (range && !url.startsWith("single") && !url.startsWith("unknown")) {
@@ -396,6 +400,38 @@ async function run() {
   console.log(
     "PASS duplicate override, site rules, safe ZIP extraction, link refresh, repair, conditional queue, segments, palette, appearance and search",
   );
+  await enqueue("advertised-ok.bin");
+  const verified = await last((j) => j.name === "advertised-ok.bin" && j.status === "complete");
+  assert.equal(verified.verified_sha256, hash);
+  assert.equal(verified.sourceWarning, "This source uses an unencrypted connection.");
+  assert.ok(fs.readFileSync(path.join(root, verified.name)).equals(data));
+  await enqueue("advertised-wrong.bin");
+  const rejected = await last((j) => j.name === "advertised-wrong.bin" && j.status === "failed");
+  assert.match(rejected.error, /SHA-256 mismatch/);
+  assert.equal(fs.existsSync(path.join(root, rejected.name)), false);
+
+  await page.evaluate(() => send("settings", { settings: { ...settings, local_api: true } }));
+  const apiFile = path.join(root, "api.json");
+  for (let i = 0; i < 80 && !fs.existsSync(apiFile); i++) await delay(75);
+  const { endpoint, token } = JSON.parse(fs.readFileSync(apiFile, "utf8"));
+  assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+  const apiHeaders = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
+  assert.equal((await fetch(endpoint + "/jobs")).status, 401);
+  assert.equal((await fetch(endpoint + "/jobs", { headers: { ...apiHeaders, Origin: "https://example.org" } })).status, 401);
+  const jobResponse = await fetch(endpoint + "/jobs", { headers: apiHeaders });
+  assert.equal(jobResponse.status, 200);
+  assert.ok((await jobResponse.json()).jobs.some((job) => job.id === verified.id));
+  const apiRequest = (body) => fetch(endpoint + "/queue", { method: "POST", headers: apiHeaders, body: JSON.stringify(body) });
+  assert.equal((await apiRequest({ action: "add", urls: ["file:///C:/a.txt"] })).status, 400);
+  assert.deepEqual(await (await apiRequest({ action: "add", urls: [url + "api-added.bin"] })).json(), { added: 1 });
+  await last((job) => job?.name === "api-added.bin" && job.status === "complete");
+
+  await page.evaluate(() => send("settings", { settings: { ...settings, local_api: false, privacy_mode: true } }));
+  await page.waitForFunction(() => settings.privacy_mode && jobs.every((job) => job.status !== "complete"));
+  assert.equal(fs.existsSync(apiFile), false);
+  assert.ok(fs.existsSync(path.join(root, "api-added.bin")));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(root, "queue.json"), "utf8")).jobs.every((job) => job.status !== "complete"));
+  console.log("PASS automatic checksum acceptance and rejection, local API authorization, and private history cleanup");
   assert.deepEqual(pageErrors, []);
   console.log("PASSED", reqs.length, hash);
 }

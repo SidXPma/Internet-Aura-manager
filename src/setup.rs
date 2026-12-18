@@ -27,7 +27,8 @@ fn location(root: &Path) -> Result<PathBuf> {
     Ok(base.join("Programs").join(NAME).join(INSTALLED))
 }
 pub fn installed(root: &Path) -> bool {
-    env::current_exe().is_ok_and(|exe| location(root).is_ok_and(|target| target == exe))
+    !browser::portable()
+        && env::current_exe().is_ok_and(|exe| location(root).is_ok_and(|target| target == exe))
 }
 fn shortcut() -> Result<PathBuf> {
     Ok(dirs::data_dir()

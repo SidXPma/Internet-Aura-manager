@@ -7,10 +7,12 @@
     &nbsp; · &nbsp; <a href="https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Internet-Aura-Manager-win64.zip">Portable ZIP</a>
     &nbsp; · &nbsp; <a href="#connect-a-browser">Connect your browser</a>
     &nbsp; · &nbsp; <a href="https://github.com/SidXPma/Internet-Aura-manager/releases">All releases</a>
+    &nbsp; · &nbsp; <a href="https://sidxpma.github.io/Internet-Aura-manager/">Product site</a>
   </p>
   <p>
     <a href="https://github.com/SidXPma/Internet-Aura-manager/actions/workflows/windows.yml"><img src="https://github.com/SidXPma/Internet-Aura-manager/actions/workflows/windows.yml/badge.svg?branch=main" alt="Windows build"></a>
     <a href="https://github.com/SidXPma/Internet-Aura-manager/releases"><img src="https://img.shields.io/github/v/release/SidXPma/Internet-Aura-manager?color=6355dd&label=Windows" alt="Latest Windows release"></a>
+    <a href="https://github.com/SidXPma/Internet-Aura-manager/releases"><img src="https://img.shields.io/github/downloads/SidXPma/Internet-Aura-manager/total?label=GitHub%20downloads" alt="GitHub release downloads"></a>
   </p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
@@ -127,7 +129,7 @@ In **Add download**, choose a format in **Save as**.
 - **Auto** downloads files directly. HTTP and HTTPS paths ending in `.m3u8` are treated as HLS recordings. Choose **Original file** to keep the playlist itself, or **HLS recording** when the playlist URL lacks the extension.
 - **HLS recording** saves finished, unencrypted, same-origin playlists. A master playlist selects the highest-bandwidth combined rendition. Up to four parts download together and are written in order. Unchanged playlists resume at the last complete part. MPEG-TS stays in a .ts file, fragmented MP4 becomes .mp4, and supported packed audio stays .aac or .mp3. Use automatic naming to match the output. Each segment is limited to 32 MiB. Live streams, encryption, separate audio/video tracks, discontinuities, cross-origin segments and conversions that require remuxing are unsupported.
 - **Offline page** and **Offline site** produce a ZIP. Extract it and open **index.html**. A site copy follows up to two levels of same-origin links, up to 20 pages. It rewrites saved links and includes up to 150 PNG, JPEG, WebP and GIF images, subject to a 100 MiB input budget. The reading layout omits scripts, interactive controls and original styling. Some links still point online. Pages requiring JavaScript, authentication or a redirect to another origin may be incomplete. Use the final public page address. Offline jobs restart on resume. The browser popup also offers **Offline ZIP**.
-- For public **FTP**, paste an `ftp://` file link into the desktop app. It uses anonymous, unencrypted passive FTP, one data stream, and resumes when the server supports size, modification time and restart offsets. Prefer HTTPS when available. FTP passwords, private accounts, FTPS, SFTP and directory listings are unsupported.
+- For public **FTP**, paste an `ftp://` file link into the desktop app. It uses anonymous passive FTP and resumes when the server supports size, modification time and restart offsets. For TLS, verified SSH file downloads or public WebDAV directory listings, see the [advanced guide](docs/Advanced.md#ftps-sftp-and-webdav).
 
 ## Transfer performance
 
@@ -146,6 +148,12 @@ In **Add download**, choose a format in **Save as**.
 - A temporary `.aura-<id>.part` file lives in the chosen folder. A completed download is published after length and optional checksum checks. Existing files are preserved by adding a numbered suffix. Files from the download queue are never launched automatically.
 - Settings and queue history are saved locally in `%LOCALAPPDATA%\Internet Aura Manager\queue.json`. Entries include full URLs, which may contain private query parameters. Clear completed history or remove individual jobs to remove them from the queue.
 - The browser packages target compatible Windows desktop browsers. There is no Safari or mobile package. Protected streaming and sign-in-dependent downloads should be handled in the browser.
+
+## Security and advanced tools
+
+Use **Settings → Security** for optional Defender scans, completed-history cleanup, a source watchlist, encrypted backups and the local queue API. The [advanced guide](docs/Advanced.md) covers the CLI, QR sharing, nighttime scheduling, portable mode and shutdown after downloads.
+
+To install in portable mode with Scoop, use the [release manifest](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Aura-scoop.json). The [WinGet manifest](https://github.com/SidXPma/Internet-Aura-manager/releases/latest/download/Aura-winget.yaml) is available for local manifest installation.
 
 ## Build from the source folder
 

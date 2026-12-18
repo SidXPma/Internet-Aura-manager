@@ -338,6 +338,7 @@ function startOptions(value) {
     ["ready", "Ready or scheduled"],
     ["unmetered", "Connection is unmetered"],
     ["idle", "Download queue is idle"],
+    ["night", "Nighttime (11 PM to 6 AM)"],
   ]
     .map(([key, label]) => option(key, label, value))
     .join("");

@@ -15,6 +15,13 @@ pub enum StartWhen {
     Ready,
     Unmetered,
     Idle,
+    Night,
+}
+
+pub fn nighttime() -> bool {
+    let mut time = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut time) };
+    time.wHour >= 23 || time.wHour < 6
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,8 +38,8 @@ impl Options {
             ensure!(
                 self.refresh_url.len() <= 8192
                     && kind == Kind::File
-                    && url.scheme() != "ftp"
-                    && parse_url(&self.refresh_url)?.scheme() != "ftp",
+                    && matches!(url.scheme(), "http" | "https")
+                    && matches!(parse_url(&self.refresh_url)?.scheme(), "http" | "https"),
                 "Refresh links require a direct HTTP or HTTPS download."
             );
         }

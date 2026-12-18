@@ -24,6 +24,7 @@ pub enum Event {
     Control(String, Option<String>),
     Finished(String, bool),
     Update(Result<Option<crate::updates::Update>, String>),
+    Shutdown,
     Exit,
 }
 #[derive(Deserialize)]
@@ -78,6 +79,20 @@ pub enum Action {
     Settings {
         settings: Settings,
     },
+    Backup {
+        path: PathBuf,
+    },
+    Restore {
+        path: PathBuf,
+    },
+    Shutdown {
+        armed: bool,
+    },
+    #[serde(skip)]
+    External {
+        command: crate::control::Command,
+        reply: tokio::sync::oneshot::Sender<Result<Value>>,
+    },
     Browser {
         enabled: bool,
     },
@@ -111,6 +126,8 @@ pub struct Queue {
     preview: Option<crate::preview::Session>,
     notice: Option<String>,
     ready: bool,
+    shutdown_armed: bool,
+    shutdown_deadline: Option<Instant>,
 }
 
 fn shared(j: Job) -> Shared {
@@ -119,6 +136,7 @@ fn shared(j: Job) -> Shared {
 
 impl Queue {
     pub fn new(root: PathBuf, state: State) -> Result<Self> {
+        crate::security::clean_inbox(&root);
         let connected = browser::enabled(&root);
         let clients = Arc::new(HttpClients::new()?);
         let isolated = std::env::var_os("AURA_DATA_DIR").is_some();
@@ -146,6 +164,8 @@ impl Queue {
             preview: None,
             notice: None,
             ready: false,
+            shutdown_armed: false,
+            shutdown_deadline: None,
         })
     }
 
@@ -155,7 +175,11 @@ impl Queue {
             jobs: self
                 .jobs
                 .iter()
-                .map(|j| j.lock().unwrap().clone())
+                .filter_map(|job| {
+                    let job = job.lock().unwrap();
+                    (!self.settings.privacy_mode || job.status != Status::Complete)
+                        .then(|| job.clone())
+                })
                 .collect(),
         }
     }
@@ -181,10 +205,14 @@ impl Queue {
                 v["estimate"] = json!(j.estimate);
                 v["phase"] = json!(j.phase);
                 v["active"] = json!(j.active);
+                if let Some(warning) = crate::security::source_warning(&j.url, &self.settings) {
+                    v["sourceWarning"] = json!(warning);
+                }
                 v
             })
             .collect();
         json!({"type":"state","jobs":jobs,"settings":self.settings,"connected":self.connected,
+               "shutdownArmed":self.shutdown_armed,"shutdownCountdown":self.shutdown_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()).as_secs()+1),
                "browserPath":browser::folder(&self.root,false),"warning":self.notice,"environment":self.environment})
     }
 
@@ -239,6 +267,89 @@ impl Queue {
             .find(|j| j.lock().unwrap().id == id)
             .cloned()
             .context("Download no longer in queue")
+    }
+
+    fn incoming(&mut self, batch: browser::Incoming) -> Result<usize> {
+        let folder = browser::resolve_destination(&self.settings, &batch.destination)?;
+        let use_rule_folder = folder.is_none();
+        self.add(
+            Add {
+                kind: batch.kind,
+                quality: batch.quality,
+                media: Default::default(),
+                transfer: Default::default(),
+                smart: Default::default(),
+                allow_duplicate: false,
+                urls: batch.urls,
+                folder: folder.unwrap_or_else(|| self.settings.folder.clone()),
+                name: String::new(),
+                expected: String::new(),
+                scheduled: 0,
+            },
+            use_rule_folder,
+        )
+    }
+
+    fn external(
+        &mut self,
+        command: crate::control::Command,
+        send: &impl Fn(Event),
+    ) -> Result<Value> {
+        use crate::control::Command as Api;
+        anyhow::ensure!(self.settings.local_api, "The local API is disabled.");
+        match command {
+            Api::List => Ok(json!({"jobs":self.jobs.iter().map(|entry| {
+                let job = entry.lock().unwrap();
+                json!({"id":job.id,"name":job.name,"status":job.status,"done":job.done,"total":job.total})
+            }).collect::<Vec<_>>()})),
+            Api::Add { urls } => {
+                let count = self.incoming(browser::Incoming {
+                    urls,
+                    quality: 0,
+                    kind: None,
+                    destination: String::new(),
+                })?;
+                Ok(json!({"added":count}))
+            }
+            Api::Pause { id } => {
+                self.find(&id)?;
+                self.act(Action::Pause { id: Some(id) }, send)?;
+                Ok(json!({"ok":true}))
+            }
+            Api::Resume { id } => {
+                self.find(&id)?;
+                self.act(Action::Resume { id: Some(id) }, send)?;
+                Ok(json!({"ok":true}))
+            }
+        }
+    }
+
+    fn shutdown_after_queue(&mut self, finished: bool, send: &impl Fn(Event)) {
+        if !self.shutdown_armed {
+            return;
+        }
+        if !self.running.is_empty()
+            || self
+                .jobs
+                .iter()
+                .any(|j| j.lock().unwrap().status != Status::Complete)
+        {
+            self.shutdown_deadline = None;
+            return;
+        }
+        if finished && !self.jobs.is_empty() && self.shutdown_deadline.is_none() {
+            self.shutdown_deadline = Some(Instant::now() + Duration::from_secs(60));
+        }
+        if self
+            .shutdown_deadline
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            self.shutdown_armed = false;
+            self.shutdown_deadline = None;
+            if !self.isolated {
+                send(Event::Shutdown);
+            }
+        }
     }
 
     fn act(&mut self, action: Action, send: &impl Fn(Event)) -> Result<()> {
@@ -320,7 +431,7 @@ impl Queue {
                     );
                     let mut url = parse_url(&url)?;
                     anyhow::ensure!(
-                        url.scheme() != "ftp",
+                        matches!(url.scheme(), "http" | "https"),
                         "Use an HTTP or HTTPS replacement link."
                     );
                     url.set_fragment(None);
@@ -435,10 +546,48 @@ impl Queue {
             }
             Action::Settings { settings } => {
                 settings.validate()?;
-                self.limiter.limit.store(settings.limit, Ordering::Relaxed);
-                self.settings = settings;
-                self.persist()?;
+                let previous = std::mem::replace(&mut self.settings, settings);
+                if let Err(error) = self.persist() {
+                    self.settings = previous;
+                    return Err(error);
+                }
+                self.limiter
+                    .limit
+                    .store(self.settings.limit, Ordering::Relaxed);
                 send(Event::Data(json!({"type":"saved"})));
+                return Ok(());
+            }
+            Action::Backup { path } => {
+                crate::security::backup(&path, &self.settings)?;
+                send(Event::Data(
+                    json!({"type":"settingsBackup","message":"Encrypted settings saved."}),
+                ));
+                return Ok(());
+            }
+            Action::Restore { path } => {
+                let settings = crate::security::restore(&path)?;
+                self.act(Action::Settings { settings }, send)?;
+                send(Event::Data(
+                    json!({"type":"settingsBackup","message":"Settings restored."}),
+                ));
+                return Ok(());
+            }
+            Action::Shutdown { armed } => {
+                anyhow::ensure!(
+                    !armed
+                        || self.jobs.iter().any(|job| matches!(
+                            job.lock().unwrap().status,
+                            Status::Queued | Status::Downloading
+                        )),
+                    "Queue a download before arming shutdown."
+                );
+                self.shutdown_armed = armed;
+                self.shutdown_deadline = None;
+                return Ok(());
+            }
+            Action::External { command, reply } => {
+                let result = self.external(command, send);
+                let _ = reply.send(result);
                 return Ok(());
             }
             Action::Browser { enabled } => {
@@ -447,6 +596,9 @@ impl Queue {
                 return Ok(());
             }
             Action::Extension { firefox } => {
+                if browser::portable() {
+                    browser::export(&self.root)?;
+                }
                 open_folder(&browser::folder(&self.root, firefox))?;
                 return Ok(());
             }
@@ -514,6 +666,7 @@ impl Queue {
         let (parallel, budget) = self.environment.limits(&self.settings);
         let mut ready = Vec::new();
         let now = now();
+        let night = crate::smart::nighttime();
         let idle = self.running.is_empty();
         for entry in &self.jobs {
             let mut j = entry.lock().unwrap();
@@ -535,6 +688,7 @@ impl Queue {
                 crate::smart::StartWhen::Ready => true,
                 crate::smart::StartWhen::Unmetered => self.isolated || self.environment.unmetered(),
                 crate::smart::StartWhen::Idle => idle,
+                crate::smart::StartWhen::Night => night,
             };
             if j.status == Status::Queued && j.scheduled <= now && ready_now {
                 ready.push((std::cmp::Reverse(j.transfer.priority), start, entry.clone()));
@@ -567,6 +721,7 @@ impl Queue {
                 job_limiter: job_limiter.clone(),
                 allocation: self.allocation.clone(),
                 low_memory: self.settings.low_memory,
+                defender_scan: self.settings.defender_scan,
             };
             let token = CancellationToken::new();
             j.status = Status::Downloading;
@@ -600,12 +755,7 @@ impl Queue {
             }
             let mut action = || -> Result<()> {
                 let input: Value = serde_json::from_reader(fs::File::open(&path)?)?;
-                let browser::Incoming {
-                    urls,
-                    kind,
-                    quality,
-                    destination,
-                } = if input.is_array() {
+                let batch: browser::Incoming = if input.is_array() {
                     browser::Incoming {
                         urls: serde_json::from_value(input)?,
                         kind: None,
@@ -615,26 +765,7 @@ impl Queue {
                 } else {
                     serde_json::from_value(input)?
                 };
-                if !urls.is_empty() {
-                    let folder = browser::resolve_destination(&self.settings, &destination)?;
-                    let use_rule_folder = folder.is_none();
-                    self.add(
-                        Add {
-                            kind,
-                            quality,
-                            media: Default::default(),
-                            transfer: Default::default(),
-                            smart: Default::default(),
-                            allow_duplicate: false,
-                            urls,
-                            folder: folder.unwrap_or_else(|| self.settings.folder.clone()),
-                            name: String::new(),
-                            expected: String::new(),
-                            scheduled: 0,
-                        },
-                        use_rule_folder,
-                    )?;
-                }
+                self.incoming(batch)?;
                 Ok(())
             };
             let reply = match (action)() {
@@ -669,6 +800,14 @@ impl Queue {
                 }
             }
             let finished = self.collect(&send).await;
+            let countdown = self.shutdown_deadline.is_some();
+            self.shutdown_after_queue(finished, &send);
+            if self.settings.privacy_mode && (redraw || finished) {
+                self.jobs.retain(|entry| {
+                    let job = entry.lock().unwrap();
+                    job.status != Status::Complete || self.running.contains_key(&job.id)
+                });
+            }
             let started = self.schedule();
             let busy = !self.running.is_empty();
             if finished
@@ -679,7 +818,8 @@ impl Queue {
                 redraw = true;
             }
             if self.ready
-                && (redraw || (busy && last_update.elapsed() >= Duration::from_millis(280)))
+                && (redraw
+                    || ((countdown || busy) && last_update.elapsed() >= Duration::from_millis(280)))
             {
                 send(Event::Data(self.snapshot()));
                 last_update = Instant::now();

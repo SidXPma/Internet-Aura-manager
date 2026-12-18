@@ -64,6 +64,7 @@ pub struct Transfer {
     pub job_limiter: Arc<Limiter>,
     pub allocation: Arc<crate::performance::Connections>,
     pub low_memory: bool,
+    pub defender_scan: bool,
 }
 
 pub struct HttpClients {
@@ -481,6 +482,7 @@ impl Transfer {
                     let mut j = self.job.lock().unwrap();
                     j.phase = "Connecting".into();
                     j.active = 0;
+                    j.advertised_sha256 = None;
                 }
                 match self.attempt().await {
                     Ok(()) => return self.finish().await,
@@ -548,6 +550,9 @@ impl Transfer {
                 return self.offline(parse_url(&url)?, kind == Kind::Site).await;
             }
             Kind::File if url.starts_with("ftp:") => return self.ftp(parse_url(&url)?).await,
+            Kind::File if url.starts_with("ftps:") || url.starts_with("sftp:") => {
+                return self.secure_file(parse_url(&url)?).await;
+            }
             Kind::File => {}
         }
         let result = if mirrors.is_empty() {
@@ -576,6 +581,7 @@ impl Transfer {
             return self.single(probe).await;
         }
         if let Some((size, tag)) = ranged(&probe) {
+            self.set_response_digest(probe.headers(), false)?;
             let identity = Sha256::new()
                 .chain_update(probe.url().as_str())
                 .chain_update([0])
@@ -752,6 +758,7 @@ impl Transfer {
             r.status()
         );
         let total = r.content_length();
+        self.set_response_digest(r.headers(), true)?;
         self.prepare(r.headers(), total, None)?;
         let path = {
             let mut j = self.job.lock().unwrap();
@@ -778,6 +785,14 @@ impl Transfer {
             return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
         self.job.lock().unwrap().total = Some(pos);
+        Ok(())
+    }
+
+    fn set_response_digest(&self, headers: &HeaderMap, full: bool) -> Result<()> {
+        let mut job = self.job.lock().unwrap();
+        if job.expected.is_empty() {
+            job.advertised_sha256 = crate::security::response_digest(headers, full)?;
+        }
         Ok(())
     }
 
@@ -929,7 +944,12 @@ impl Transfer {
             j.active = 0;
             j.phase = "Verifying".into();
             ensure!(Some(j.done) == j.total, "Incomplete transfer");
-            (j.partial(), j.expected.clone(), j.done)
+            let expected = if j.expected.is_empty() {
+                j.advertised_sha256.clone().unwrap_or_default()
+            } else {
+                j.expected.clone()
+            };
+            (j.partial(), expected, j.done)
         };
         {
             let mut f = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -959,10 +979,15 @@ impl Transfer {
                 }
             }
         }
+        if self.defender_scan {
+            self.job.lock().unwrap().phase = "Scanning with Microsoft Defender".into();
+            crate::security::scan(&path, size).await?;
+        }
         mark_internet(&path);
         let extraction = {
             let mut j = self.job.lock().unwrap();
             publish(&mut j, &path)?;
+            j.verified_sha256 = (!expected.is_empty()).then_some(expected);
             if j.kind == Kind::File && j.summary.starts_with("Server busy") {
                 j.summary = format!(
                     "Server limit detected · Finished with up to {} connections",

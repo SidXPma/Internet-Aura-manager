@@ -198,7 +198,7 @@
         document.body.classList.remove("over");
         const links = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"))
           .split(/\r?\n/)
-          .filter((s) => /^(https?|ftp):\/\//i.test(s.trim()))
+          .filter((s) => /^(https?|s?ftp|ftps):\/\//i.test(s.trim()))
           .join("\n");
         if (links) send("add", links);
       };

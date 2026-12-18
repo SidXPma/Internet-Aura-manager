@@ -82,47 +82,47 @@ See the [store packaging guide](docs/BrowserStores.md). Chrome and Edge workflow
 
 ## 6. Security & Privacy
 
-- [ ] Defender scanning
-- [ ] Automatic checksum verification
-- [ ] Signed application and installer
-- [ ] Source reputation warnings
-- [ ] History-free privacy mode
-- [ ] Temporary file cleanup
-- [ ] Encrypted settings backups
-- [ ] Dependency auditing
+- [x] Opt-in Defender scanning before publication
+- [x] Automatic SHA-256 verification from HTTP digest headers
+- [ ] Signed application and installer. Requires a trusted code-signing identity.
+- [x] Local source watchlist and unencrypted-source warnings
+- [x] Privacy mode for completed history
+- [x] Stale browser bridge reply cleanup and partial cleanup on removal
+- [x] Encrypted settings backups for the current Windows account
+- [x] RustSec dependency audit workflow
 
 ## 7. Advanced Features
 
 - [ ] Torrents and magnet links
-- [ ] SFTP and FTPS
-- [ ] WebDAV
-- [ ] Google Drive and OneDrive
-- [ ] Remote management
+- [x] Single-file SFTP and implicit FTPS
+- [x] Public HTTPS WebDAV file listing and downloads
+- [ ] Google Drive and OneDrive account integration
+- [ ] Remote management beyond localhost
 - [ ] Android companion
-- [ ] QR link sharing
-- [ ] Queue synchronization
-- [ ] CLI
-- [ ] Local REST API
+- [x] QR link sharing
+- [ ] Continuous queue synchronization. Manual link export and import are available.
+- [x] CLI
+- [x] Authenticated loopback REST API
 - [ ] Plugin architecture
-- [ ] Shutdown after downloads
-- [ ] Nighttime scheduling
-- [ ] Portable mode
+- [x] Shutdown after downloads with a cancelable countdown
+- [x] Nighttime scheduling
+- [x] Portable mode with adjacent data folder
 - [ ] Linux and macOS
 
 ## 8. GitHub Growth
 
-- [ ] Animated demo
-- [ ] Product website
-- [ ] Interactive showcase
-- [ ] Performance comparisons
-- [ ] Winget and Scoop
-- [ ] Public roadmap
-- [ ] Feature voting
-- [ ] Contributor recognition
-- [ ] Automated changelogs
-- [ ] Download badges
-- [ ] Open-source license
-- [ ] GitHub Discussions
-- [ ] Localization contributions
-- [ ] Public beta
-- [ ] Regular releases
+- [x] Animated screenshot demo
+- [x] Product website and deployment workflow
+- [x] Interactive showcase
+- [x] Reproducible performance comparisons
+- [x] Local WinGet and direct Scoop manifests. Central catalog listings are pending.
+- [x] Public roadmap
+- [x] Feature voting through GitHub Discussions
+- [x] Contributor recognition
+- [x] Automated GitHub changelogs
+- [x] Download badges
+- [x] MIT license
+- [x] GitHub Discussions
+- [x] Localization contribution guide
+- [x] Prerelease workflow and beta testing guide
+- [x] Repeatable, verified GitHub Releases
